@@ -11,6 +11,23 @@ htmlcov/
 # Secretos y configuración local
 .env
 .env.local
+*.pem
+*.key
+
+# Pesos de modelos locales y caches (nunca subir a Git)
+modelos/
+*.bin
+*.safetensors
+*.onnx
+*.gguf
+openvino_*.xml
+modelos/**/*.xml
+.cache/
+hf_cache/
+
+# Logs y temporales
+*.log
+*.tmp
 
 # Especificaciones internas del proyecto
 .specs/
