@@ -245,7 +245,7 @@ class MotorLocalOpenVINO:
             config = None
 
         if config is not None:
-            resultado = pipe.generate(prompt, config)
+            resultado = pipe.generate([prompt], config)
         else:
             resultado = pipe.generate(prompt)
 

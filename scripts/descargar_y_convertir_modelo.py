@@ -1,6 +1,7 @@
 import argparse
 from collections import Counter
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -69,7 +70,8 @@ def inspeccionar_distribucion_bits(modelo_xml: Path) -> dict[str, Any]:
     for op in model.get_ops():
         if op.get_type_name() == "Constant":
             dtype = str(op.get_output_element_type(0).get_type_name())
-            n_elem = int(op.get_output_shape(0).size) if len(op.get_output_shape(0)) > 0 else 1
+            forma = list(op.get_output_shape(0))
+            n_elem = int(math.prod(forma)) if forma else 1
             conteo_nodos[dtype] += 1
             conteo_elementos[dtype] += n_elem
     total_elem = max(1, sum(conteo_elementos.values()))
