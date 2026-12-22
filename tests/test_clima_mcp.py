@@ -33,13 +33,23 @@ class ClienteMCPFalso:
 
 
 def test_calculo_estimacion_despejado_vs_lluvia():
-    min_desp, cond_desp = calcular_estimacion_entrega(weather_code=0, precipitation=0.0, wind_speed=10.0)
-    assert min_desp == 30
-    assert "despejado" in cond_desp.lower() or "normal" in cond_desp.lower()
+    extra_desp, cond_desp = calcular_estimacion_entrega(weather_code=0, precipitation=0.0, wind_speed=10.0, temperature_c=22.0)
+    assert extra_desp == 0
+    assert "buen clima" in cond_desp.lower() or "sin ajuste" in cond_desp.lower()
 
-    min_lluvia, cond_lluvia = calcular_estimacion_entrega(weather_code=63, precipitation=3.2, wind_speed=15.0)
-    assert min_lluvia == 45
+    extra_lluvia, cond_lluvia = calcular_estimacion_entrega(weather_code=63, precipitation=3.2, wind_speed=15.0, temperature_c=18.0)
+    assert extra_lluvia == 15
     assert "lluvia" in cond_lluvia.lower() or "adversa" in cond_lluvia.lower()
+
+    extra_tormenta, cond_tormenta = calcular_estimacion_entrega(weather_code=95, precipitation=8.0, wind_speed=40.0, temperature_c=14.0)
+    assert extra_tormenta == 20
+    assert "tormenta" in cond_tormenta.lower()
+
+    extra_frio, _ = calcular_estimacion_entrega(weather_code=0, precipitation=0.0, wind_speed=5.0, temperature_c=9.0)
+    assert extra_frio == 10
+
+    extra_viento, _ = calcular_estimacion_entrega(weather_code=0, precipitation=0.0, wind_speed=35.0, temperature_c=20.0)
+    assert extra_viento == 10
 
 
 def test_clima_mcp_primario_despejado(settings_prueba):
@@ -50,7 +60,8 @@ def test_clima_mcp_primario_despejado(settings_prueba):
     res = consultar_clima_uriangato(settings_prueba, client_factory=factory)
     assert res["ok"] is True
     assert res["degradado"] is False
-    assert res["minutos_estimados"] == 30
+    assert res["clima_extra_min"] == 0
+    assert "minutos_estimados" not in res
     assert res["fuente"] == "primario"
 
 
@@ -72,7 +83,8 @@ def test_clima_mcp_fallback_a_respaldo_con_lluvia(settings_prueba):
     assert len(llamadas) == 2
     assert res["ok"] is True
     assert res["degradado"] is False
-    assert res["minutos_estimados"] == 45
+    assert res["clima_extra_min"] == 15
+    assert "minutos_estimados" not in res
     assert res["fuente"] == "respaldo"
 
 
@@ -84,9 +96,10 @@ def test_clima_mcp_ambos_caidos_degradado(settings_prueba):
     res = consultar_clima_uriangato(settings_prueba, client_factory=factory)
     assert res["ok"] is False
     assert res["degradado"] is True
-    assert res["minutos_estimados"] == 30
-    assert "30 minutos" in res["mensaje"]
-    assert "30 a 45 minutos" in res["mensaje"]
+    assert res["clima_extra_min"] == 0
+    assert "minutos_estimados" not in res
+    assert "rango_estimado_minutos" not in res
+    assert "factores ambientales" in res["nota_ambiental"].lower()
     assert any("RuntimeError" in err and "Servicio caído" in err for err in res["errores"])
 
 
@@ -193,4 +206,4 @@ def test_clima_mcp_formato_markdown_real(settings_prueba):
     assert res["latitud"] == 20.14162
     assert res["temperatura_c"] == 13.4
     assert res["weather_code"] == 3
-    assert res["minutos_estimados"] == 30
+    assert res["clima_extra_min"] == 0

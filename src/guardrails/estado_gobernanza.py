@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from src.guardrails.filtros import enmascarar_pii
-from src.seguridad.politica import ConflictoPoliticaError
+from src.seguridad.politica import ConflictoPoliticaError, validar_ruta_en_datos
 
 COLUMNAS_AUDITORIA = [
     "fecha",
@@ -29,12 +29,14 @@ class GestorGobernanza:
         guardrails_inicial: bool = True,
         modo_red_inicial: str = "offline",
         motor_inferencia_inicial: str = "local",
+        prohibir_offline_con_gemini: bool = True,
     ) -> None:
         self.ruta = Path(ruta_json)
         self.ruta.parent.mkdir(parents=True, exist_ok=True)
+        self.prohibir_offline_con_gemini = bool(prohibir_offline_con_gemini)
         modo_init = "online" if str(modo_red_inicial).strip().lower() == "online" else "offline"
         motor_init = "gemini" if str(motor_inferencia_inicial).strip().lower() == "gemini" else "local"
-        if modo_init == "offline" and motor_init == "gemini":
+        if self.prohibir_offline_con_gemini and modo_init == "offline" and motor_init == "gemini":
             motor_init = "local"
         self._defaults = {
             "guardrails_activos": bool(guardrails_inicial),
@@ -52,7 +54,7 @@ class GestorGobernanza:
         motor = str(data.get("motor_inferencia", self._defaults["motor_inferencia"])).strip().lower()
         if motor not in {"local", "gemini"}:
             motor = "local"
-        if modo_red == "offline" and motor == "gemini":
+        if self.prohibir_offline_con_gemini and modo_red == "offline" and motor == "gemini":
             motor = "local"
         return {
             "guardrails_activos": bool(data.get("guardrails_activos", True)),
@@ -71,9 +73,10 @@ class GestorGobernanza:
             return dict(self._defaults)
 
     def _guardar(self, estado: dict[str, Any]) -> None:
-        tmp = self.ruta.with_suffix(".tmp")
+        destino = validar_ruta_en_datos(self.ruta, self.ruta.parent)
+        tmp = validar_ruta_en_datos(self.ruta.with_suffix(".tmp"), self.ruta.parent)
         tmp.write_text(json.dumps(estado, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.ruta)
+        tmp.replace(destino)
 
     def obtener_estado(self) -> dict[str, Any]:
         return self._leer()
@@ -97,7 +100,7 @@ class GestorGobernanza:
         estado = self._leer()
         estado["modo_red"] = modo
         forzado_local = False
-        if modo == "offline" and estado["motor_inferencia"] == "gemini":
+        if self.prohibir_offline_con_gemini and modo == "offline" and estado["motor_inferencia"] == "gemini":
             estado["motor_inferencia"] = "local"
             forzado_local = True
         self._guardar(estado)
@@ -108,7 +111,7 @@ class GestorGobernanza:
         if valor not in {"local", "gemini"}:
             raise ConflictoPoliticaError("El motor de inferencia debe ser 'local' o 'gemini'.")
         estado = self._leer()
-        if valor == "gemini" and estado["modo_red"] == "offline":
+        if self.prohibir_offline_con_gemini and valor == "gemini" and estado["modo_red"] == "offline":
             raise ConflictoPoliticaError(
                 "No se puede usar Gemini (API externa) mientras el modo de red esté en offline."
             )
@@ -120,12 +123,20 @@ class GestorGobernanza:
 class BitacoraAuditoria:
     """Registra eventos de seguridad y operación en CSV y JSONL estructurado con PII enmascarado."""
 
-    def __init__(self, ruta_csv: Path | str, ruta_jsonl: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        ruta_csv: Path | str,
+        ruta_jsonl: Path | str | None = None,
+        datos_dir: Path | str | None = None,
+    ) -> None:
         self.ruta = Path(ruta_csv)
         self.ruta_jsonl = Path(ruta_jsonl) if ruta_jsonl else self.ruta.with_suffix(".jsonl")
+        self._datos_dir = Path(datos_dir) if datos_dir is not None else self.ruta.parent
         self._asegurar_archivo()
 
     def _asegurar_archivo(self) -> None:
+        validar_ruta_en_datos(self.ruta, self._datos_dir)
+        validar_ruta_en_datos(self.ruta_jsonl, self._datos_dir)
         self.ruta.parent.mkdir(parents=True, exist_ok=True)
         self.ruta_jsonl.parent.mkdir(parents=True, exist_ok=True)
         encabezado_esperado = ",".join(COLUMNAS_AUDITORIA)
@@ -164,6 +175,8 @@ class BitacoraAuditoria:
         tokens: int | None = None,
     ) -> dict[str, Any]:
         self._asegurar_archivo()
+        ruta_csv = validar_ruta_en_datos(self.ruta, self._datos_dir)
+        ruta_jsonl = validar_ruta_en_datos(self.ruta_jsonl, self._datos_dir)
         ahora = _ahora_iso()
         evento_norm = evento.strip().upper()
         thread_norm = (thread_id or "-").strip()
@@ -179,7 +192,7 @@ class BitacoraAuditoria:
             "guardrails_activos": "SI" if estado_guardrails else "NO",
             "detalle": detalle_limpio,
         }
-        with self.ruta.open("a", encoding="utf-8", newline="") as fh:
+        with ruta_csv.open("a", encoding="utf-8", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=COLUMNAS_AUDITORIA)
             writer.writerow(fila)
 
@@ -198,7 +211,7 @@ class BitacoraAuditoria:
             "tokens": int(tokens) if tokens is not None else None,
             "detalle_sin_pii": detalle_limpio,
         }
-        with self.ruta_jsonl.open("a", encoding="utf-8") as fh:
+        with ruta_jsonl.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(registro_json, ensure_ascii=False) + "\n")
         return fila
 

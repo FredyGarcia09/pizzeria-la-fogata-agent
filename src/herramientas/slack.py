@@ -6,6 +6,7 @@ import httpx
 
 from src.config import Settings
 from src.seguridad.guardia_red import GuardiaRed
+from src.seguridad.politica import validar_ruta_en_datos
 
 
 class NotificadorSlack:
@@ -32,7 +33,10 @@ class NotificadorSlack:
             "texto": texto,
         }
         self.historial_simulado.append(registro)
-        log_path = self.settings.datos_dir / "slack_simulado.log"
+        log_path = validar_ruta_en_datos(
+            self.settings.datos_dir / "slack_simulado.log",
+            self.settings.datos_dir,
+        )
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(registro, ensure_ascii=False) + "\n")

@@ -102,6 +102,15 @@ def test_parsear_tool_call_estricto_formatos_y_errores():
     )
     assert tc_inv is None and err_inv is not None
 
+    # Prosa normal que menciona 'tool_call' NO debe disparar reparación JSON
+    for prosa in (
+        "En este sistema usamos el formato tool_call para consultar datos oficiales.",
+        "No hace falta emitir un 'tool_call' porque ya tengo la respuesta.",
+        'La palabra "tool_call" aparece aquí solo como ejemplo de texto.',
+    ):
+        tc_p, err_p = parsear_tool_call_estricto(prosa, mapa)
+        assert tc_p is None and err_p is None, f"Falso positivo de JSON en prosa: {prosa}"
+
     # Argumentos requeridos faltantes -> error recuperable
     tc_falt, err_falt = parsear_tool_call_estricto(
         '{"tool_call": {"name": "registrar_pedido_pendiente", "args": {"cliente_nombre": "Ana"}}}',

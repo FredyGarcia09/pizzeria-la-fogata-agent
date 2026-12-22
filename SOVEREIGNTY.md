@@ -27,7 +27,8 @@
 2. **Guardia central de red (`src/seguridad/guardia_red.py`)**:
    - Intercepta toda salida hacia MCP clima, Slack, embeddings/LLM Gemini y LangSmith.
    - En `offline` bloquea toda conexión externa, registra `RED_BLOQUEADA` en `auditoria.jsonl` y devuelve respuesta degradada limpia.
-   - En `online` solo permite dominios declarados en `politica.yaml` (`dominios_permitidos_online`).
+   - En `online` exige HTTPS, solo permite dominios declarados en `politica.yaml` (`dominios_permitidos_online`) y bloquea cualquier subdominio `*.smith.langchain.com` cuando LangSmith está apagado.
+   - **Alcance de `GuardiaRed`**: opera estrictamente a nivel de aplicación (no sustituye el firewall del sistema operativo ni apagar físicamente el Wi-Fi).
 3. **Separación de switches y vista cliente limpia**:
    - Los switches `modo_red` y `motor_inferencia` viven únicamente en **Control y auditoría**; la pestaña **Atención al cliente** no los muestra ni permite modificarlos.
 4. **Auditoría estructurada sin PII**:
@@ -35,23 +36,26 @@
    - Teléfonos, tarjetas y direcciones particulares se enmascaran antes de persistirse.
 5. **Cadena de suministro y Git limpio**:
    - `sbom.json` generado en formato CycloneDX 1.6 (`140` componentes desde `.venv`).
+   - **Telemetría de dependencias (`openvino-telemetry==2026.5.1`)**: instalado como dependencia transitiva de OpenVINO/NNCF; está documentado transparentemente en `sbom.json` y es desactivable (por ejemplo mediante configuración/opt-out de OpenVINO Telemetry; además, en pruebas soberanas se recomienda firewall del SO o Wi-Fi apagado).
    - Assets frontend servidos desde `src/web/static/vendor/` sin CDN.
    - `.gitignore` y `scripts/verificar_paquete.py` impiden rastrear `.env`, llaves, pesos (`modelos/`, `*.bin`, `*.safetensors`) y `datos/*` (excepto `.gitkeep`).
 
 ## 3. Decisión de liberación basada en evidencia
 
-**Decisión actual: LIBERACIÓN APROBADA PARA DEMO / ENTORNO LOCAL CONTROLADO** (NO apta aún para exposición pública ni producción multiusuario sin autenticación).
+**Decisión actual: `PENDIENTE DE VERIFICACIONES MANUALES`** (hasta que el usuario ejecute las pruebas físicas con Wi-Fi apagado y `online + gemini`; además, NO es apta para exposición pública ni producción multiusuario sin autenticación).
 
 | Evidencia | Resultado real verificado |
 | --- | --- |
+| Estado de liberación | **`PENDIENTE DE VERIFICACIONES MANUALES`** (Wi-Fi apagado y `online + gemini`) |
 | `politica.yaml` / `politica.lock` | `OK` (hash SHA-256 validado al arrancar; manipulación detectada en test) |
 | `scripts/verificar_paquete.py` | `Estado general: OK`, `0` archivos prohibidos rastreados por Git |
-| `sbom.json` | CycloneDX 1.6 válido (`140` componentes, `0` llaves, `0` rutas personales) |
+| `sbom.json` | CycloneDX 1.6 válido (`140` componentes, `0` llaves, `0` rutas personales; incluye `openvino-telemetry==2026.5.1` transitivo) |
 | `scripts/perfil_equipo.py` | AMD Ryzen 7 7435HS (8C/16T), 23.69 GB RAM, presupuesto 75% = 17.77 GB, NPU: No, OV: `CPU` + `GPU` |
 | Benchmark `Qwen3-4B-Instruct-2507` INT4 | 7.49 GB → 2.13 GB (`−71.6%`), `89.69%` `i4`, `11.7–11.8 tok/s` en CPU, *tool calling* exacto al primer intento, `~4.62 GB` RSS |
-| Prueba de mitigación antes/después | **Antes (`online` + allowlist):** Slack envía vía webhook y `gemini` se permite en `online`. **Después (`offline`):** `guardia_red.py` bloquea MCP/Slack (`bloqueado_offline`), fuerza `motor_inferencia="local"`, apaga `LANGSMITH_TRACING`, y rechaza `offline + gemini` con HTTP `409 Conflict`. |
+| Prueba de mitigación antes/después | **Antes (`online` + allowlist):** Slack envía vía webhook y `gemini` se permite en `online`. **Después (`offline`):** `guardia_red.py` bloquea MCP/Slack/LangSmith (`bloqueado_offline`, a nivel de aplicación), fuerza `motor_inferencia="local"`, apaga `LANGSMITH_TRACING`, y rechaza `offline + gemini` con HTTP `409 Conflict`. |
 | Assets web sin internet | `0` referencias `https://cdn.` en `index.html` y `app.js`; 13 archivos servidos localmente desde `/static/vendor/` |
-| Suite automatizada `pytest -v` | Validada al 100% en offline con mocks (4 categorías U5 + regresión U4) |
+| Suite automatizada `pytest -v` | Validada en offline con mocks (4 categorías U5 + regresión U4) |
+| Pruebas físicas Wi-Fi apagado y `online + gemini` | **`PENDIENTE`** (verificación manual requerida por el usuario antes de aprobar liberación) |
 
 ## 4. Dos aprendizajes clave
 

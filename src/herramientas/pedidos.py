@@ -1,3 +1,4 @@
+import inspect
 import math
 from typing import Any, Callable
 
@@ -134,6 +135,23 @@ def _evaluar_extra_clima(
     return max(candidatos, key=lambda par: par[0])
 
 
+def _llamar_clima_fn(fn: Callable[..., dict[str, Any]], herramienta: str) -> dict[str, Any]:
+    sig = inspect.signature(fn)
+    params = list(sig.parameters.values())
+    if not params:
+        return fn()
+    if "herramienta" in sig.parameters:
+        return fn(herramienta=herramienta)
+    primero = params[0]
+    if primero.kind in (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.VAR_POSITIONAL,
+    ):
+        return fn(herramienta)
+    return fn()
+
+
 def estimar_tiempo_pedido(
     bd: BaseDatosFogata,
     items: list[dict[str, Any]],
@@ -141,8 +159,9 @@ def estimar_tiempo_pedido(
     *,
     modo_red: str = "offline",
     politica_ajustable: dict[str, Any] | None = None,
-    consultar_clima_fn: Callable[[], dict[str, Any]] | None = None,
+    consultar_clima_fn: Callable[..., dict[str, Any]] | None = None,
     excluir_pedido_id: int | None = None,
+    herramienta_clima: str = "estimar_tiempo_entrega",
 ) -> dict[str, Any]:
     """Calcula determinísticamente el tiempo estimado de un pedido usando la cola real de cocina y reglas de clima."""
     modo = str(tipo_entrega or "domicilio").strip().lower()
@@ -189,7 +208,7 @@ def estimar_tiempo_pedido(
 
     if modo_red_norm == "online":
         if modo == "domicilio" and consultar_clima_fn is not None:
-            clima = consultar_clima_fn()
+            clima = _llamar_clima_fn(consultar_clima_fn, herramienta_clima)
             if isinstance(clima, dict) and clima.get("ok"):
                 clima_extra, motivo_clima = _evaluar_extra_clima(
                     clima,
@@ -237,7 +256,7 @@ def crear_herramientas_pedidos(
     *,
     obtener_modo_red: Callable[[], str] | None = None,
     politica_ajustable: dict[str, Any] | None = None,
-    consultar_clima_fn: Callable[[], dict[str, Any]] | None = None,
+    consultar_clima_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> list[Any]:
     """Crea las herramientas deterministas sobre SQLite para el menú, tiempos y pedidos."""
 
@@ -282,6 +301,7 @@ def crear_herramientas_pedidos(
             modo_red=_modo_red_actual(),
             politica_ajustable=politica_ajustable,
             consultar_clima_fn=consultar_clima_fn,
+            herramienta_clima="estimar_tiempo_entrega",
         )
 
     @tool
@@ -352,6 +372,7 @@ def crear_herramientas_pedidos(
             politica_ajustable=politica_ajustable,
             consultar_clima_fn=consultar_clima_fn,
             excluir_pedido_id=int(pedido["id"]),
+            herramienta_clima="registrar_pedido_pendiente",
         )
         return {
             "ok": True,

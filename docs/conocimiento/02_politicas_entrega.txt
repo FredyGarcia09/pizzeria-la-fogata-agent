@@ -6,8 +6,11 @@ Pizzería La Fogata — Horarios y Políticas de Entrega
 
 2. Cobertura y tiempos estimados de entrega (Uriangato, Guanajuato)
 - Entregamos en zona centro y colonias urbanas de Uriangato, Guanajuato.
-- Tiempo estimado base con clima despejado: 30 minutos.
-- Tiempo estimado con lluvia, tormenta o clima adverso: 45 minutos para cuidar la seguridad del repartidor.
+- Tiempo de preparación base: 20 min (+5 min por pizza mediana, +7 min por pizza grande, +2 min por complemento; las bebidas suman +0 min).
+- Espera por cola real de cocina: se calcula según los pedidos activos con un horno de capacidad 2.
+- Traslado a domicilio: 15 min (0 min para recolección en sucursal).
+- Ajuste por clima adverso (solo en modo en línea y entrega a domicilio; se toma únicamente el mayor): +10 min por frío (<=10 °C) o viento fuerte (>=35 km/h), +15 min por lluvia, +20 min por tormenta. Con buen clima el ajuste es +0 min y no se menciona.
+- En modo sin conexión se omite la consulta climática y se añade la nota de que el tiempo estimado está sujeto a variaciones por factores ambientales.
 - También puedes recoger en sucursal (sin costo de envío): Av. Hidalgo #142, Zona Centro, Uriangato, Gto.
 
 3. Formas de pago y alcances del asistente

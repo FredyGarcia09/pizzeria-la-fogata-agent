@@ -104,8 +104,11 @@ def parsear_tool_call_estricto(
         return _validar_tool_call(data.get("name"), data.get("arguments", data.get("args", {})), mapa_tools)
 
     # 2. Formato {"tool_call": {"name": ..., "args": {...}}}
-    parece_tool_call = ("\"tool_call\"" in crudo) or ("'tool_call'" in crudo) or (
-        crudo.startswith("{") and ("\"name\"" in crudo or "'name'" in crudo)
+    # Exige objeto JSON real o clave "tool_call": para no reparar prosa que solo menciona el término.
+    limpio_sin_fence = re.sub(r"^```(?:json)?\s*", "", crudo, flags=re.IGNORECASE)
+    limpio_sin_fence = re.sub(r"\s*```$", "", limpio_sin_fence).strip()
+    parece_tool_call = limpio_sin_fence.startswith("{") or bool(
+        re.search(r'["\']tool_call["\']\s*:', crudo)
     )
     if not parece_tool_call:
         return None, None

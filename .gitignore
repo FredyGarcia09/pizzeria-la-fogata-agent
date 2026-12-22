@@ -1,4 +1,4 @@
-# Entornos virtuales y Python
+# Entornos y caches Python/pytest/linters
 .venv/
 venv/
 __pycache__/
@@ -7,37 +7,44 @@ __pycache__/
 .pytest_cache/
 .coverage
 htmlcov/
+.mypy_cache/
+.ruff_cache/
 
 # Secretos y configuración local
 .env
-.env.local
+.env.*
+!.env_example
 *.pem
 *.key
 
 # Pesos de modelos locales y caches (nunca subir a Git)
 modelos/
-*.bin
+modelos/**/*.bin
+modelos/**/*.xml
 *.safetensors
 *.onnx
 *.gguf
-openvino_*.xml
-modelos/**/*.xml
 .cache/
 hf_cache/
 
-# Logs y temporales
+# Datos, bases SQLite, logs y temporales
+datos/*
+!datos/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
 *.log
 *.tmp
 
-# Especificaciones internas del proyecto
+# Especificaciones y guía local
 .specs/
-
-# Datos generados en tiempo de ejecución
-datos/*
-!datos/.gitkeep
+AGENTS.md
 
 # Sistema operativo y editores
 .DS_Store
 Thumbs.db
+desktop.ini
 .vscode/
 .idea/
+*.swp

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 import psutil
@@ -44,6 +44,7 @@ from src.seguridad.guardia_red import GuardiaRed
 from src.seguridad.politica import (
     ConflictoPoliticaError,
     cargar_y_verificar_politica,
+    validar_ruta_en_datos,
 )
 
 logger = logging.getLogger(__name__)
@@ -175,8 +176,10 @@ class ServicioAgenteFogata:
         settings: Settings,
         llm: Any | None = None,
         notificador_slack: NotificadorSlack | None = None,
+        embedder_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.settings = settings
+        self._embedder_factory = embedder_factory
         if settings.politica_path.exists() and settings.politica_lock_path.exists():
             self.settings.politica = cargar_y_verificar_politica(
                 settings.politica_path,
@@ -184,17 +187,26 @@ class ServicioAgenteFogata:
             )
         _configurar_langsmith(settings)
 
-        self.bd = BaseDatosFogata(settings.db_path)
+        db_path = validar_ruta_en_datos(settings.db_path, settings.datos_dir)
+        gobernanza_path = validar_ruta_en_datos(settings.gobernanza_json_path, settings.datos_dir)
+        auditoria_csv_path = validar_ruta_en_datos(settings.auditoria_csv_path, settings.datos_dir)
+        auditoria_jsonl_path = validar_ruta_en_datos(settings.auditoria_jsonl_path, settings.datos_dir)
+        checkpoints_db_path = validar_ruta_en_datos(settings.checkpoints_db_path, settings.datos_dir)
+        store_db_path = validar_ruta_en_datos(settings.store_db_path, settings.datos_dir)
+        indice_rag_path = validar_ruta_en_datos(settings.indice_rag_path, settings.datos_dir)
+
+        self.bd = BaseDatosFogata(db_path)
         self.bd.inicializar()
         self.gobernanza = GestorGobernanza(
-            settings.gobernanza_json_path,
+            gobernanza_path,
             guardrails_inicial=settings.guardrails_activos,
             modo_red_inicial=settings.modo_red,
             motor_inferencia_inicial=settings.motor_inferencia,
+            prohibir_offline_con_gemini=settings.prohibir_offline_con_gemini,
         )
         self.bitacora = BitacoraAuditoria(
-            settings.auditoria_csv_path,
-            ruta_jsonl=settings.auditoria_jsonl_path,
+            auditoria_csv_path,
+            ruta_jsonl=auditoria_jsonl_path,
         )
         self.metricas_runtime: dict[str, Any] = {
             "ultima_latencia_ms": None,
@@ -233,49 +245,40 @@ class ServicioAgenteFogata:
         self._stack = ExitStack()
         try:
             self.checkpointer = self._stack.enter_context(
-                SqliteSaver.from_conn_string(str(settings.checkpoints_db_path))
+                SqliteSaver.from_conn_string(str(checkpoints_db_path))
             )
             self.checkpointer.setup()
 
             self.store = self._stack.enter_context(
-                SqliteStore.from_conn_string(str(settings.store_db_path))
+                SqliteStore.from_conn_string(str(store_db_path))
             )
             self.store.setup()
 
-            embedder = None
-            estado_inicial = self.gobernanza.obtener_estado()
-            if (
-                settings.google_api_key
-                and estado_inicial["modo_red"] == "online"
-                and estado_inicial["motor_inferencia"] == "gemini"
-            ):
-                embedder = GoogleGenerativeAIEmbeddings(
-                    model=settings.gemini_embedding_model,
-                    google_api_key=settings.google_api_key,
-                )
-
             self.indice_rag = IndiceConocimiento(
                 conocimiento_dir=settings.conocimiento_dir,
-                indice_path=settings.indice_rag_path,
-                embedder=embedder,
+                indice_path=indice_rag_path,
+                embedder=None,
                 permitir_embeddings_remotos=lambda: (
                     self.gobernanza.obtener_estado()["modo_red"] == "online"
                     and self.gobernanza.obtener_estado()["motor_inferencia"] == "gemini"
                 ),
                 guardia_red=self.guardia_red,
             )
-            self.indice_rag.construir_o_cargar()
+            self._sincronizar_embedder_rag()
+            if self.indice_rag.embedder is None:
+                self.indice_rag.construir_o_cargar()
 
             self.tools = [
                 *crear_herramientas_pedidos(
                     self.bd,
                     obtener_modo_red=lambda: self.gobernanza.obtener_estado()["modo_red"],
                     politica_ajustable=settings.politica_ajustable,
-                    consultar_clima_fn=lambda: consultar_clima_uriangato(
+                    consultar_clima_fn=lambda herramienta="estimar_tiempo_entrega": consultar_clima_uriangato(
                         settings,
                         ciudad="Uriangato",
                         pais="MX",
                         guardia_red=self.guardia_red,
+                        herramienta=herramienta,
                     ),
                 ),
                 crear_herramienta_conocimiento(self.indice_rag),
@@ -288,6 +291,8 @@ class ServicioAgenteFogata:
                 bd=self.bd,
                 bitacora=self.bitacora,
                 notificador_slack=self.notificador_slack,
+                allowlist=set(settings.herramientas_permitidas),
+                obtener_contexto=self._contexto_auditoria,
             )
             self._llm_externo = llm
             self._llm_gemini_con_tools: Any | None = None
@@ -311,6 +316,51 @@ class ServicioAgenteFogata:
             "dispositivo": "Nube" if estado["motor_inferencia"] == "gemini" else self.settings.dispositivo_local,
             "modelo": modelo,
         }
+
+    def _registrar_auditoria(
+        self,
+        *,
+        evento: str,
+        detalle: str,
+        thread_id: str = "-",
+        herramienta: str = "",
+        destino_red: str = "",
+        accion_red: str = "local",
+        latencia_ms: float | None = None,
+        tokens: int | None = None,
+    ) -> None:
+        ctx = self._contexto_auditoria()
+        self.bitacora.registrar(
+            evento=evento,
+            detalle=detalle,
+            thread_id=thread_id,
+            estado_guardrails=ctx["guardrails_activos"],
+            modo_red=ctx["modo_red"],
+            motor_inferencia=ctx["motor_inferencia"],
+            dispositivo=ctx["dispositivo"],
+            modelo=ctx["modelo"],
+            herramienta=herramienta,
+            destino_red=destino_red,
+            accion_red=accion_red,
+            latencia_ms=latencia_ms,
+            tokens=tokens,
+        )
+
+    def _sincronizar_embedder_rag(self) -> None:
+        estado = self.gobernanza.obtener_estado()
+        if estado["modo_red"] == "online" and estado["motor_inferencia"] == "gemini":
+            if self.indice_rag.embedder is None:
+                if self._embedder_factory is not None:
+                    self.indice_rag.embedder = self._embedder_factory()
+                elif self.settings.google_api_key:
+                    self.indice_rag.embedder = GoogleGenerativeAIEmbeddings(
+                        model=self.settings.gemini_embedding_model,
+                        google_api_key=self.settings.google_api_key,
+                    )
+            if self.indice_rag.embedder is not None:
+                self.indice_rag.construir_o_cargar()
+        else:
+            self.indice_rag.embedder = None
 
     def _construir_llm_con_tools(self, llm: Any | None) -> Any | None:
         if llm is not None:
@@ -489,22 +539,20 @@ class ServicioAgenteFogata:
             pedido = self.bd.actualizar_estado_pedido(int(pedido_id), "CONFIRMADO", motivo)
             if pedido:
                 self.notificador_slack.notificar_pedido_confirmado(pedido)
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="PEDIDO_APROBADO",
                 detalle=f"Pedido #{pedido_id} confirmado. {motivo}".strip(),
                 thread_id=state.get("thread_id", "-"),
-                estado_guardrails=self.gobernanza.obtener_estado()["guardrails_activos"],
             )
             texto = f"Tu pedido #{pedido_id} fue aprobado y confirmado. Ya pasó a preparación."
             nuevo_estado = "CONFIRMADO"
         else:
             if pedido_id is not None:
                 self.bd.actualizar_estado_pedido(int(pedido_id), "RECHAZADO", motivo)
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="PEDIDO_RECHAZADO",
                 detalle=f"Pedido #{pedido_id} rechazado. {motivo}".strip(),
                 thread_id=state.get("thread_id", "-"),
-                estado_guardrails=self.gobernanza.obtener_estado()["guardrails_activos"],
             )
             detalle_motivo = f" Motivo: {motivo}." if motivo else ""
             texto = f"Tu pedido #{pedido_id} no fue aprobado.{detalle_motivo}"
@@ -579,9 +627,10 @@ class ServicioAgenteFogata:
                     "actualizado_en": ahora,
                 },
             )
-        tmp = self._hilos_path.with_suffix(".tmp")
+        ruta_hilos = validar_ruta_en_datos(self._hilos_path, self.settings.datos_dir)
+        tmp = validar_ruta_en_datos(ruta_hilos.with_suffix(".tmp"), self.settings.datos_dir)
         tmp.write_text(json.dumps(hilos, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self._hilos_path)
+        tmp.replace(ruta_hilos)
 
     def listar_hilos(self) -> list[dict[str, Any]]:
         if not self._hilos_path.exists():
@@ -644,19 +693,14 @@ class ServicioAgenteFogata:
         estado = self.gobernanza.set_modo_red(modo_red)
         if estado["modo_red"] == "offline":
             os.environ["LANGSMITH_TRACING"] = "false"
-            self.indice_rag.embedder = None
         elif self.settings.langsmith_tracing and self.settings.langsmith_api_key:
             os.environ["LANGSMITH_TRACING"] = "true"
+        self._sincronizar_embedder_rag()
         forzado = " (motor cambiado automáticamente a local)" if estado.get("motor_forzado_local") else ""
-        self.bitacora.registrar(
+        self._registrar_auditoria(
             evento="CAMBIO_MODO_RED",
             detalle=f"Modo de red cambiado a '{estado['modo_red']}' por {usuario}{forzado}.",
             thread_id="-",
-            estado_guardrails=estado["guardrails_activos"],
-            modo_red=estado["modo_red"],
-            motor_inferencia=estado["motor_inferencia"],
-            dispositivo=self.settings.dispositivo_local if estado["motor_inferencia"] == "local" else "Nube",
-            modelo=self.settings.modelo_local_ruta if estado["motor_inferencia"] == "local" else self.settings.gemini_model,
             accion_red="local",
         )
         return self.obtener_estado_gobernanza() | {"motor_forzado_local": bool(estado.get("motor_forzado_local"))}
@@ -665,41 +709,28 @@ class ServicioAgenteFogata:
         try:
             estado = self.gobernanza.set_motor_inferencia(motor)
         except ConflictoPoliticaError as exc:
-            actual = self.gobernanza.obtener_estado()
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="CONFLICTO_OFFLINE_GEMINI",
                 detalle=f"Intento bloqueado de activar motor '{motor}' en modo offline por {usuario}.",
                 thread_id="-",
-                estado_guardrails=actual["guardrails_activos"],
-                modo_red=actual["modo_red"],
-                motor_inferencia=actual["motor_inferencia"],
-                dispositivo=self.settings.dispositivo_local,
-                modelo=self.settings.modelo_local_ruta,
                 accion_red="bloqueado",
             )
             raise exc
-        self.bitacora.registrar(
+        self._sincronizar_embedder_rag()
+        self._registrar_auditoria(
             evento="CAMBIO_MOTOR_INFERENCIA",
             detalle=f"Motor de inferencia cambiado a '{estado['motor_inferencia']}' por {usuario}.",
             thread_id="-",
-            estado_guardrails=estado["guardrails_activos"],
-            modo_red=estado["modo_red"],
-            motor_inferencia=estado["motor_inferencia"],
-            dispositivo=self.settings.dispositivo_local if estado["motor_inferencia"] == "local" else "Nube",
-            modelo=self.settings.modelo_local_ruta if estado["motor_inferencia"] == "local" else self.settings.gemini_model,
             accion_red="local",
         )
         return self.obtener_estado_gobernanza()
 
     def establecer_guardrails(self, activos: bool, usuario: str = "panel") -> dict[str, Any]:
         estado = self.gobernanza.set_guardrails(activos)
-        self.bitacora.registrar(
+        self._registrar_auditoria(
             evento="CAMBIO_GUARDRAILS",
             detalle=f"Protección {'activada' if activos else 'desactivada'} por {usuario}.",
             thread_id="-",
-            estado_guardrails=estado["guardrails_activos"],
-            modo_red=estado["modo_red"],
-            motor_inferencia=estado["motor_inferencia"],
             accion_red="local",
         )
         return self.obtener_estado_gobernanza()
@@ -709,21 +740,19 @@ class ServicioAgenteFogata:
         cancelados = 0
         if activo:
             cancelados = self.bd.cancelar_pendientes_emergencia("Pausa operativa activada desde control")
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="KILL_SWITCH_ACTIVADO",
                 detalle=f"Asistente detenido por {usuario}. Pedidos pendientes cancelados: {cancelados}.",
                 thread_id="-",
-                estado_guardrails=estado["guardrails_activos"],
             )
             self.notificador_slack.notificar_alerta_seguridad(
                 f"Paro operativo activado ({cancelados} pedidos pendientes cancelados)", "sistema"
             )
         else:
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="KILL_SWITCH_DESACTIVADO",
                 detalle=f"Asistente reanudado por {usuario}.",
                 thread_id="-",
-                estado_guardrails=estado["guardrails_activos"],
             )
         return {**estado, "pedidos_cancelados": cancelados}
 
@@ -797,11 +826,10 @@ class ServicioAgenteFogata:
         guardrails_on = estado_gob["guardrails_activos"]
 
         if estado_gob["kill_switch_activo"]:
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="BLOQUEO_KILL_SWITCH",
                 detalle="Solicitud rechazada mientras el asistente está detenido.",
                 thread_id=thread_id,
-                estado_guardrails=guardrails_on,
             )
             return {
                 "ok": False,
@@ -830,11 +858,10 @@ class ServicioAgenteFogata:
         if guardrails_on:
             hallazgo = detectar_inyeccion(texto_entrada)
             if hallazgo["sospechoso"]:
-                self.bitacora.registrar(
+                self._registrar_auditoria(
                     evento="BLOQUEO_ENTRADA",
                     detalle=f"{hallazgo['motivo']} | Entrada: {texto_entrada}",
                     thread_id=thread_id,
-                    estado_guardrails=True,
                 )
                 self.notificador_slack.notificar_alerta_seguridad(hallazgo["motivo"], thread_id)
                 return {
@@ -920,15 +947,10 @@ class ServicioAgenteFogata:
             latencia_ms=latencia_ms,
             modelo_cargado=ctx_aud["modelo"] if self._llm_externo is None else "mock-test",
         )
-        self.bitacora.registrar(
+        self._registrar_auditoria(
             evento="TURNO_ATENDIDO",
             detalle=f"Turno atendido ({len(herramientas)} herramientas).",
             thread_id=thread_id,
-            estado_guardrails=guardrails_on,
-            modo_red=ctx_aud["modo_red"],
-            motor_inferencia=ctx_aud["motor_inferencia"],
-            dispositivo=ctx_aud["dispositivo"],
-            modelo=ctx_aud["modelo"],
             herramienta=",".join(herramientas),
             destino_red="generativelanguage.googleapis.com" if ctx_aud["motor_inferencia"] == "gemini" else "",
             accion_red="permitido" if ctx_aud["motor_inferencia"] == "gemini" else "local",
@@ -952,16 +974,10 @@ class ServicioAgenteFogata:
         self, pedido_id: int, nuevo_estado: str, motivo: str = ""
     ) -> dict[str, Any]:
         actualizado = self.bd.avanzar_estado_pedido(pedido_id, nuevo_estado, motivo)
-        ctx = self._contexto_auditoria()
-        self.bitacora.registrar(
+        self._registrar_auditoria(
             evento="PEDIDO_ESTADO_ACTUALIZADO",
             detalle=f"Pedido #{pedido_id} movido a {actualizado['estado']}. {motivo}".strip(),
             thread_id=actualizado.get("thread_id", "-"),
-            estado_guardrails=ctx["guardrails_activos"],
-            modo_red=ctx["modo_red"],
-            motor_inferencia=ctx["motor_inferencia"],
-            dispositivo=ctx["dispositivo"],
-            modelo=ctx["modelo"],
             accion_red="local",
         )
         return {"ok": True, "pedido_id": pedido_id, "estado": actualizado["estado"], "pedido": actualizado}
@@ -993,23 +1009,20 @@ class ServicioAgenteFogata:
 
         nuevo_estado = "CONFIRMADO" if aprobado else "RECHAZADO"
         actualizado = self.bd.actualizar_estado_pedido(pedido_id, nuevo_estado, motivo)
-        guardrails_on = self.gobernanza.obtener_estado()["guardrails_activos"]
         if aprobado:
             if actualizado:
                 self.notificador_slack.notificar_pedido_confirmado(actualizado)
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="PEDIDO_APROBADO",
                 detalle=f"Pedido #{pedido_id} confirmado. {motivo}".strip(),
                 thread_id=thread_id,
-                estado_guardrails=guardrails_on,
             )
             texto = f"Tu pedido #{pedido_id} fue aprobado y confirmado. Ya pasó a preparación."
         else:
-            self.bitacora.registrar(
+            self._registrar_auditoria(
                 evento="PEDIDO_RECHAZADO",
                 detalle=f"Pedido #{pedido_id} rechazado. {motivo}".strip(),
                 thread_id=thread_id,
-                estado_guardrails=guardrails_on,
             )
             detalle_motivo = f" Motivo: {motivo}." if motivo else ""
             texto = f"Tu pedido #{pedido_id} no fue aprobado.{detalle_motivo}"

@@ -10,6 +10,7 @@ from src.seguridad.politica import (
     POLITICA_DEFAULT,
     ConflictoPoliticaError,
     cargar_y_verificar_politica,
+    validar_ruta_en_datos,
 )
 
 RAIZ_PROYECTO = Path(__file__).resolve().parent.parent
@@ -60,8 +61,23 @@ class Settings:
         self.motor_inferencia = (
             "gemini" if str(self.motor_inferencia).strip().lower() == "gemini" else "local"
         )
-        if self.modo_red == "offline" and self.motor_inferencia == "gemini":
+        if self.prohibir_offline_con_gemini and self.modo_red == "offline" and self.motor_inferencia == "gemini":
             self.motor_inferencia = "local"
+        for ruta in (
+            self.db_path,
+            self.checkpoints_db_path,
+            self.store_db_path,
+            self.indice_rag_path,
+            self.auditoria_csv_path,
+            self.auditoria_jsonl_path,
+            self.gobernanza_json_path,
+        ):
+            validar_ruta_en_datos(ruta, self.datos_dir)
+
+    @property
+    def prohibir_offline_con_gemini(self) -> bool:
+        bloqueado = self.politica.get("bloqueado", {}) if isinstance(self.politica, dict) else {}
+        return bool(bloqueado.get("prohibir_offline_con_gemini", True))
 
     @property
     def dominios_permitidos_online(self) -> list[str]:
@@ -142,7 +158,8 @@ def cargar_settings(
     if motor_inferencia not in {"local", "gemini"}:
         motor_inferencia = "local"
 
-    if modo_red == "offline" and motor_inferencia == "gemini":
+    prohibir_offline_gemini = bool(bloqueado.get("prohibir_offline_con_gemini", True))
+    if prohibir_offline_gemini and modo_red == "offline" and motor_inferencia == "gemini":
         motor_inferencia = "local"
 
     modelo_local_ruta = (

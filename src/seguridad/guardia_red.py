@@ -64,7 +64,9 @@ class GuardiaRed:
         thread_id: str = "-",
         herramienta: str = "",
     ) -> dict[str, Any]:
-        host = (urlparse(url or "").hostname or "").strip().lower()
+        parsed = urlparse(url or "")
+        scheme = (parsed.scheme or "").strip().lower()
+        host = (parsed.hostname or "").strip().lower()
         modo_red = (self._obtener_modo_red() or "offline").strip().lower()
 
         if modo_red != "online":
@@ -84,6 +86,26 @@ class GuardiaRed:
                 "destino": host,
                 "servicio": servicio,
                 "modo_red": "offline",
+                "motivo": motivo,
+            }
+
+        if scheme != "https":
+            motivo = "Esquema no permitido en modo online: solo se permite https."
+            self._registrar(
+                evento="RED_BLOQUEADA",
+                detalle=f"Esquema rechazado ({servicio}): {scheme or 'vacío'} hacia {host or 'vacío'}.",
+                thread_id=thread_id,
+                herramienta=herramienta or servicio,
+                destino_red=host or "desconocido",
+                accion_red="bloqueado",
+                modo_red="online",
+            )
+            return {
+                "permitido": False,
+                "accion_red": "bloqueado",
+                "destino": host,
+                "servicio": servicio,
+                "modo_red": "online",
                 "motivo": motivo,
             }
 
@@ -107,7 +129,13 @@ class GuardiaRed:
                 "motivo": motivo,
             }
 
-        if servicio == "langsmith" and self._permitir_langsmith is not None and not self._permitir_langsmith():
+        # Bloquear hosts LangSmith aunque el llamador use otro identificador de servicio.
+        es_langsmith = (
+            servicio == "langsmith"
+            or host == "smith.langchain.com"
+            or host.endswith(".smith.langchain.com")
+        )
+        if es_langsmith and self._permitir_langsmith is not None and not self._permitir_langsmith():
             motivo = "LangSmith está desactivado en la configuración actual."
             self._registrar(
                 evento="RED_BLOQUEADA",

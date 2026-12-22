@@ -44,7 +44,7 @@ Sistema en Python para atender clientes de **Pizzería La Fogata** (Uriangato, G
 
 ### Windows (PowerShell)
 ```powershell
-git clone <url-del-repositorio>
+git clone https://github.com/FredyGarcia09/pizzeria-la-fogata-agent.git
 cd pizzeria-la-fogata-agent
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1

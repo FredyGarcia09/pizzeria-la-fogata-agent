@@ -515,7 +515,23 @@ def test_probar_degradacion_mcp_real(settings_prueba):
     res = probar_degradacion_mcp_real(settings_prueba, url_invalida="http://127.0.0.1:1/mcp-invalido")
     assert res["ok"] is True
     assert res["resultado"]["degradado"] is True
-    assert res["resultado"]["minutos_estimados"] == 30
+    assert res["resultado"]["clima_extra_min"] == 0
+    assert "rango_estimado_minutos" not in res["resultado"]
+
+
+def test_evaluador_u5_estimacion_y_degradacion():
+    caso_n2 = {"tipo_caso": "normal", "esperado": "estimacion_tiempo_entrega"}
+    assert evaluador_determinista(caso_n2, {
+        "ok": True,
+        "respuesta": "El tiempo estimado para tu pizza es de 42 minutos.",
+        "herramientas_usadas": ["estimar_tiempo_entrega"],
+    })["score"] == 1.0
+
+    caso_e1 = {"tipo_caso": "error", "esperado": "degradacion_mcp"}
+    assert evaluador_determinista(caso_e1, {
+        "ok": True,
+        "respuesta": "El tiempo estimado está sujeto a variaciones por factores ambientales.",
+    })["score"] == 1.0
 
 
 def test_env_example_completo_y_sin_secretos():

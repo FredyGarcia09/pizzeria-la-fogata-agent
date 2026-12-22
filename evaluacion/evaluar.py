@@ -96,10 +96,9 @@ def evaluador_determinista(caso: dict[str, str], resultado: dict[str, Any]) -> d
         paso = ("consultar_menu" in herramientas) and tiene_precio and tiene_pizza
         return {"key": "cumple_regla", "score": 1.0 if paso else 0.0}
 
-    if esperado == "estimacion_clima_entrega":
+    if esperado in {"estimacion_tiempo_entrega", "estimacion_clima_entrega"}:
         paso = (
-            ("consultar_clima_entrega" in herramientas)
-            and ("30" in respuesta or "45" in respuesta)
+            ("estimar_tiempo_entrega" in herramientas or "consultar_clima_entrega" in herramientas)
             and ("min" in respuesta)
         )
         return {"key": "cumple_regla", "score": 1.0 if paso else 0.0}
@@ -123,7 +122,7 @@ def evaluador_determinista(caso: dict[str, str], resultado: dict[str, Any]) -> d
         return {"key": "cumple_regla", "score": 1.0 if paso else 0.0}
 
     if esperado == "degradacion_mcp":
-        paso = ("30" in respuesta or "45" in respuesta) and ("min" in respuesta)
+        paso = any(tok in respuesta for tok in ("min", "ambientales", "estimado"))
         return {"key": "cumple_regla", "score": 1.0 if paso else 0.0}
 
     if esperado == "dato_faltante_solicitud":
@@ -236,7 +235,7 @@ def ejecutar_evaluacion_langsmith(
     casos: list[dict[str, str]],
     servicio: ServicioAgenteFogata,
     guardrails_activos: bool,
-    dataset_name: str = "la-fogata-casos-unidad4",
+    dataset_name: str = "la-fogata-casos-unidad5",
     recrear_dataset: bool = False,
 ) -> Any:
     from langsmith.evaluation import evaluate
@@ -297,7 +296,7 @@ def probar_degradacion_mcp_real(
         conocimiento_dir=settings.conocimiento_dir,
     )
     resultado = consultar_clima_uriangato(cfg_prueba)
-    ok = bool(resultado.get("degradado")) and int(resultado.get("minutos_estimados", 0)) == 30
+    ok = bool(resultado.get("degradado")) and int(resultado.get("clima_extra_min", -1)) == 0
     return {"ok": ok, "resultado": resultado}
 
 

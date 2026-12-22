@@ -14,8 +14,8 @@ class EmbeddingsMock:
         for t in textos:
             tl = t.lower()
             vectores.append([
-                1.0 if ("lluvia" in tl or "entrega" in tl or "horario" in tl or "30 minutos" in tl) else 0.1,
-                1.0 if ("mediana" in tl or "grande" in tl or "mitad" in tl or "masa" in tl) else 0.1,
+                1.0 if "lluvia" in tl else 0.1,
+                1.0 if ("mitad" in tl or "masa" in tl) else 0.1,
                 1.0 if ("jalapeño" in tl or "factura" in tl or "cancelar" in tl) else 0.1,
             ])
         return vectores
@@ -24,8 +24,8 @@ class EmbeddingsMock:
         self.llamadas_query += 1
         tl = texto.lower()
         return [
-            1.0 if ("lluvia" in tl or "horario" in tl or "entrega" in tl) else 0.1,
-            1.0 if ("mediana" in tl or "grande" in tl or "mitad" in tl) else 0.1,
+            1.0 if "lluvia" in tl else 0.1,
+            1.0 if ("mitad" in tl or "masa" in tl) else 0.1,
             1.0 if ("jalapeño" in tl or "factura" in tl) else 0.1,
         ]
 
@@ -58,7 +58,7 @@ def test_rag_cache_en_disco_y_consulta_semantica(settings_prueba):
 
     resultados = rag2.buscar("¿Cuánto tarda la entrega si hay lluvia?", top_k=2)
     assert len(resultados) >= 1
-    assert any("45 minutos" in r["texto"] or "lluvia" in r["texto"].lower() for r in resultados)
+    assert any("lluvia" in r["texto"].lower() and "+15 min" in r["texto"].lower() for r in resultados)
 
 
 def test_rag_degradacion_controlada_sin_api_key(settings_prueba):
