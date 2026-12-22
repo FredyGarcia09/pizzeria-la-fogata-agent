@@ -38,6 +38,7 @@ from src.herramientas.preferencias import (
     leer_preferencias_store,
 )
 from src.herramientas.slack import NotificadorSlack
+from src.llm.motor_local import MotorLocalOpenVINO
 from src.rag import IndiceConocimiento
 from src.seguridad.guardia_red import GuardiaRed
 from src.seguridad.politica import (
@@ -289,6 +290,8 @@ class ServicioAgenteFogata:
                 notificador_slack=self.notificador_slack,
             )
             self._llm_externo = llm
+            self._llm_gemini_con_tools: Any | None = None
+            self._llm_local_con_tools: MotorLocalOpenVINO | None = None
             self._llm_con_tools = self._construir_llm_con_tools(llm)
             self.grafo = self._compilar_grafo()
             self._hilos_path = settings.datos_dir / "hilos.json"
@@ -312,14 +315,43 @@ class ServicioAgenteFogata:
     def _construir_llm_con_tools(self, llm: Any | None) -> Any | None:
         if llm is not None:
             return llm.bind_tools(self.tools) if hasattr(llm, "bind_tools") else llm
-        if not self.settings.google_api_key:
-            return None
-        modelo = ChatGoogleGenerativeAI(
-            model=self.settings.gemini_model,
-            google_api_key=self.settings.google_api_key,
-            temperature=0.2,
-        )
-        return modelo.bind_tools(self.tools)
+        return None
+
+    def _obtener_llm_activo(self) -> Any:
+        if self._llm_externo is not None:
+            return self._llm_con_tools
+        estado = self.gobernanza.obtener_estado()
+        if estado["motor_inferencia"] == "gemini":
+            if estado["modo_red"] != "online":
+                raise ConflictoPoliticaError(
+                    "No se puede usar Gemini (API externa) mientras el modo de red esté en offline."
+                )
+            verif = self.guardia_red.verificar_url(
+                "https://generativelanguage.googleapis.com",
+                servicio="gemini_llm",
+                herramienta="llm_gemini",
+            )
+            if not verif["permitido"]:
+                raise ConflictoPoliticaError(verif["motivo"])
+            if not self.settings.google_api_key:
+                raise RuntimeError("Falta configurar GOOGLE_API_KEY en el archivo .env.")
+            if self._llm_gemini_con_tools is None:
+                modelo = ChatGoogleGenerativeAI(
+                    model=self.settings.gemini_model,
+                    google_api_key=self.settings.google_api_key,
+                    temperature=0.2,
+                )
+                self._llm_gemini_con_tools = modelo.bind_tools(self.tools)
+            return self._llm_gemini_con_tools
+
+        if self._llm_local_con_tools is None:
+            motor = MotorLocalOpenVINO(
+                modelo_ruta=self.settings.modelo_local_ruta,
+                dispositivo=self.settings.dispositivo_local,
+            )
+            self._llm_local_con_tools = motor.bind_tools(self.tools)
+            self._actualizar_metricas_runtime(modelo_cargado=self.settings.modelo_local_ruta)
+        return self._llm_local_con_tools
 
     def cerrar(self) -> None:
         self._stack.close()
@@ -386,9 +418,20 @@ class ServicioAgenteFogata:
         reraise=True,
     )
     def _invocar_llm(self, mensajes: list[Any]) -> Any:
-        if self._llm_con_tools is None:
-            raise RuntimeError("Falta configurar GOOGLE_API_KEY en el archivo .env.")
-        return self._llm_con_tools.invoke(mensajes)
+        llm_activo = self._obtener_llm_activo()
+        if llm_activo is None:
+            raise RuntimeError("No hay motor de inferencia disponible.")
+        respuesta = llm_activo.invoke(mensajes)
+        meta_local = getattr(respuesta, "response_metadata", None) or {}
+        if isinstance(meta_local.get("motor_local"), dict):
+            ml = meta_local["motor_local"]
+            self._actualizar_metricas_runtime(
+                ttft_ms=ml.get("ttft_ms"),
+                tokens_por_seg=ml.get("tokens_por_seg"),
+                tokens=ml.get("tokens_generados"),
+                modelo_cargado=ml.get("modelo"),
+            )
+        return respuesta
 
     def _nodo_agente(self, state: EstadoAgente) -> dict[str, Any]:
         prefs = ", ".join(state.get("preferencias_cliente") or []) or "Ninguna registrada"
