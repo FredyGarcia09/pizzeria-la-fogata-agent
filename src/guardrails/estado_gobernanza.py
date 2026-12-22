@@ -118,29 +118,33 @@ class GestorGobernanza:
 
 
 class BitacoraAuditoria:
-    """Registra eventos de seguridad y operación en CSV con PII enmascarado."""
+    """Registra eventos de seguridad y operación en CSV y JSONL estructurado con PII enmascarado."""
 
-    def __init__(self, ruta_csv: Path | str) -> None:
+    def __init__(self, ruta_csv: Path | str, ruta_jsonl: Path | str | None = None) -> None:
         self.ruta = Path(ruta_csv)
+        self.ruta_jsonl = Path(ruta_jsonl) if ruta_jsonl else self.ruta.with_suffix(".jsonl")
         self._asegurar_archivo()
 
     def _asegurar_archivo(self) -> None:
         self.ruta.parent.mkdir(parents=True, exist_ok=True)
+        self.ruta_jsonl.parent.mkdir(parents=True, exist_ok=True)
         encabezado_esperado = ",".join(COLUMNAS_AUDITORIA)
         if not self.ruta.exists() or self.ruta.stat().st_size == 0:
             with self.ruta.open("w", encoding="utf-8", newline="") as fh:
                 writer = csv.DictWriter(fh, fieldnames=COLUMNAS_AUDITORIA)
                 writer.writeheader()
-            return
-        with self.ruta.open("r", encoding="utf-8", newline="") as fh:
-            primera_linea = fh.readline().strip()
-        if primera_linea != encabezado_esperado:
-            contenido_previo = self.ruta.read_text(encoding="utf-8")
-            with self.ruta.open("w", encoding="utf-8", newline="") as fh:
-                writer = csv.DictWriter(fh, fieldnames=COLUMNAS_AUDITORIA)
-                writer.writeheader()
-                if contenido_previo.strip():
-                    fh.write(contenido_previo)
+        else:
+            with self.ruta.open("r", encoding="utf-8", newline="") as fh:
+                primera_linea = fh.readline().strip()
+            if primera_linea != encabezado_esperado:
+                contenido_previo = self.ruta.read_text(encoding="utf-8")
+                with self.ruta.open("w", encoding="utf-8", newline="") as fh:
+                    writer = csv.DictWriter(fh, fieldnames=COLUMNAS_AUDITORIA)
+                    writer.writeheader()
+                    if contenido_previo.strip():
+                        fh.write(contenido_previo)
+        if not self.ruta_jsonl.exists():
+            self.ruta_jsonl.touch()
 
     def registrar(
         self,
@@ -159,18 +163,43 @@ class BitacoraAuditoria:
         latencia_ms: float | None = None,
         tokens: int | None = None,
     ) -> dict[str, Any]:
-        del modo_red, motor_inferencia, dispositivo, modelo, herramienta, destino_red, accion_red, latencia_ms, tokens
         self._asegurar_archivo()
+        ahora = _ahora_iso()
+        evento_norm = evento.strip().upper()
+        thread_norm = (thread_id or "-").strip()
+        detalle_limpio = enmascarar_pii(detalle.strip())[:400]
+        accion_norm = str(accion_red or "local").strip().lower()
+        if accion_norm not in {"permitido", "bloqueado", "local"}:
+            accion_norm = "local"
+
         fila = {
-            "fecha": _ahora_iso(),
-            "evento": evento.strip().upper(),
-            "thread_id": (thread_id or "-").strip(),
+            "fecha": ahora,
+            "evento": evento_norm,
+            "thread_id": thread_norm,
             "guardrails_activos": "SI" if estado_guardrails else "NO",
-            "detalle": enmascarar_pii(detalle.strip())[:400],
+            "detalle": detalle_limpio,
         }
         with self.ruta.open("a", encoding="utf-8", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=COLUMNAS_AUDITORIA)
             writer.writerow(fila)
+
+        registro_json = {
+            "timestamp": ahora,
+            "evento": evento_norm,
+            "thread_id": thread_norm,
+            "modo_red": str(modo_red or "offline").strip().lower(),
+            "motor_inferencia": str(motor_inferencia or "local").strip().lower(),
+            "dispositivo": str(dispositivo or "CPU").strip(),
+            "modelo": str(modelo or "").strip(),
+            "herramienta": str(herramienta or "").strip(),
+            "destino_red": str(destino_red or "").strip(),
+            "accion_red": accion_norm,
+            "latencia_ms": round(float(latencia_ms), 2) if latencia_ms is not None else None,
+            "tokens": int(tokens) if tokens is not None else None,
+            "detalle_sin_pii": detalle_limpio,
+        }
+        with self.ruta_jsonl.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(registro_json, ensure_ascii=False) + "\n")
         return fila
 
     def listar(self, limite: int = 200) -> list[dict[str, str]]:
@@ -180,3 +209,20 @@ class BitacoraAuditoria:
             filas = list(csv.DictReader(fh))
         filas.reverse()
         return filas[:limite]
+
+    def listar_jsonl(self, limite: int = 200) -> list[dict[str, Any]]:
+        if not self.ruta_jsonl.exists():
+            return []
+        registros: list[dict[str, Any]] = []
+        for linea in self.ruta_jsonl.read_text(encoding="utf-8").splitlines():
+            linea = linea.strip()
+            if not linea:
+                continue
+            try:
+                obj = json.loads(linea)
+                if isinstance(obj, dict):
+                    registros.append(obj)
+            except json.JSONDecodeError:
+                continue
+        registros.reverse()
+        return registros[:limite]

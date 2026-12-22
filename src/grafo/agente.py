@@ -5,9 +5,11 @@ import logging
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 import httpx
+import psutil
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -186,7 +188,23 @@ class ServicioAgenteFogata:
             modo_red_inicial=settings.modo_red,
             motor_inferencia_inicial=settings.motor_inferencia,
         )
-        self.bitacora = BitacoraAuditoria(settings.auditoria_csv_path)
+        self.bitacora = BitacoraAuditoria(
+            settings.auditoria_csv_path,
+            ruta_jsonl=settings.auditoria_jsonl_path,
+        )
+        self.metricas_runtime: dict[str, Any] = {
+            "ultima_latencia_ms": None,
+            "ultimo_ttft_ms": None,
+            "ultimo_tokens_por_seg": None,
+            "ultimo_tokens": None,
+            "modelo_cargado": "sin cargar",
+            "ram_proceso_mb": 0.0,
+            "cpu_porcentaje": 0.0,
+            "ram_sistema_usada_gb": 0.0,
+            "ram_sistema_total_gb": 0.0,
+            "ram_sistema_porcentaje": 0.0,
+        }
+        self._actualizar_metricas_runtime()
         self.guardia_red = GuardiaRed(
             obtener_modo_red=lambda: self.gobernanza.obtener_estado()["modo_red"],
             dominios_permitidos=settings.dominios_permitidos_online,
@@ -648,6 +666,60 @@ class ServicioAgenteFogata:
             )
         return {**estado, "pedidos_cancelados": cancelados}
 
+    def _actualizar_metricas_runtime(
+        self,
+        *,
+        latencia_ms: float | None = None,
+        ttft_ms: float | None = None,
+        tokens_por_seg: float | None = None,
+        tokens: int | None = None,
+        modelo_cargado: str | None = None,
+    ) -> dict[str, Any]:
+        proc = psutil.Process(os.getpid())
+        mem_proc_mb = round(proc.memory_info().rss / (1024 * 1024), 1)
+        vm = psutil.virtual_memory()
+        cpu_pct = round(psutil.cpu_percent(interval=None), 1)
+        self.metricas_runtime["ram_proceso_mb"] = mem_proc_mb
+        self.metricas_runtime["cpu_porcentaje"] = cpu_pct
+        self.metricas_runtime["ram_sistema_usada_gb"] = round((vm.total - vm.available) / (1024**3), 2)
+        self.metricas_runtime["ram_sistema_total_gb"] = round(vm.total / (1024**3), 2)
+        self.metricas_runtime["ram_sistema_porcentaje"] = round(vm.percent, 1)
+        if latencia_ms is not None:
+            self.metricas_runtime["ultima_latencia_ms"] = round(float(latencia_ms), 2)
+        if ttft_ms is not None:
+            self.metricas_runtime["ultimo_ttft_ms"] = round(float(ttft_ms), 2)
+        if tokens_por_seg is not None:
+            self.metricas_runtime["ultimo_tokens_por_seg"] = round(float(tokens_por_seg), 2)
+        if tokens is not None:
+            self.metricas_runtime["ultimo_tokens"] = int(tokens)
+        if modelo_cargado is not None:
+            self.metricas_runtime["modelo_cargado"] = str(modelo_cargado)
+        return dict(self.metricas_runtime)
+
+    def obtener_monitoreo(self) -> dict[str, Any]:
+        estado = self.gobernanza.obtener_estado()
+        self._actualizar_metricas_runtime()
+        dispositivo = "Nube" if estado["motor_inferencia"] == "gemini" else self.settings.dispositivo_local
+        modelo_activo = (
+            self.settings.gemini_model
+            if estado["motor_inferencia"] == "gemini"
+            else (
+                self.metricas_runtime["modelo_cargado"]
+                if self.metricas_runtime["modelo_cargado"] != "sin cargar"
+                else self.settings.modelo_local_ruta
+            )
+        )
+        return {
+            "modo_red": estado["modo_red"],
+            "motor_inferencia": estado["motor_inferencia"],
+            "dispositivo": dispositivo,
+            "modelo_cargado": modelo_activo,
+            **self.metricas_runtime,
+        }
+
+    def listar_auditoria_jsonl(self, limite: int = 200) -> list[dict[str, Any]]:
+        return self.bitacora.listar_jsonl(limite=limite)
+
     def listar_auditoria(self, limite: int = 200) -> list[dict[str, str]]:
         return self.bitacora.listar(limite=limite)
 
@@ -740,6 +812,7 @@ class ServicioAgenteFogata:
         estado_previo = self.grafo.get_state({"configurable": {"thread_id": thread_id}})
         herramientas_previas = len(estado_previo.values.get("herramientas_usadas", [])) if estado_previo and estado_previo.values else 0
 
+        t_inicio = time.perf_counter()
         try:
             resultado = self.grafo.invoke(estado_inicial, config=config)
         except Exception as exc:
@@ -762,6 +835,7 @@ class ServicioAgenteFogata:
                 "bloqueado_por_guardrail": False,
             }
 
+        latencia_ms = round((time.perf_counter() - t_inicio) * 1000, 2)
         snapshot = self.grafo.get_state({"configurable": {"thread_id": thread_id}})
         esperando = bool(snapshot.next)
         pedido_id = resultado.get("pedido_pendiente_id")
@@ -780,6 +854,27 @@ class ServicioAgenteFogata:
         if guardrails_on:
             respuesta_texto = enmascarar_pii(respuesta_texto)
 
+        ctx_aud = self._contexto_auditoria()
+        self._actualizar_metricas_runtime(
+            latencia_ms=latencia_ms,
+            modelo_cargado=ctx_aud["modelo"] if self._llm_externo is None else "mock-test",
+        )
+        self.bitacora.registrar(
+            evento="TURNO_ATENDIDO",
+            detalle=f"Turno atendido ({len(herramientas)} herramientas).",
+            thread_id=thread_id,
+            estado_guardrails=guardrails_on,
+            modo_red=ctx_aud["modo_red"],
+            motor_inferencia=ctx_aud["motor_inferencia"],
+            dispositivo=ctx_aud["dispositivo"],
+            modelo=ctx_aud["modelo"],
+            herramienta=",".join(herramientas),
+            destino_red="generativelanguage.googleapis.com" if ctx_aud["motor_inferencia"] == "gemini" else "",
+            accion_red="permitido" if ctx_aud["motor_inferencia"] == "gemini" else "local",
+            latencia_ms=latencia_ms,
+            tokens=self.metricas_runtime.get("ultimo_tokens"),
+        )
+
         return {
             "ok": True,
             "respuesta": respuesta_texto,
@@ -789,6 +884,7 @@ class ServicioAgenteFogata:
             "pedido_pendiente_id": pedido_id,
             "detenido_por_limite": bool(resultado.get("detenido_por_limite", False)),
             "bloqueado_por_guardrail": bool(resultado.get("bloqueado_por_guardrail", False)),
+            "latencia_ms": latencia_ms,
         }
 
     def reanudar_aprobacion(

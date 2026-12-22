@@ -188,10 +188,31 @@ def crear_app(
         except ConflictoPoliticaError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.get("/api/monitoreo")
+    def obtener_monitoreo() -> dict[str, Any]:
+        srv = obtener_servicio()
+        return srv.obtener_monitoreo()
+
     @app.get("/api/auditoria")
     def listar_auditoria() -> dict[str, Any]:
         srv = obtener_servicio()
         return {"registros": srv.listar_auditoria()}
+
+    @app.get("/api/auditoria/jsonl")
+    def listar_auditoria_jsonl() -> dict[str, Any]:
+        srv = obtener_servicio()
+        return {"registros": srv.listar_auditoria_jsonl()}
+
+    @app.get("/api/auditoria/jsonl/descargar")
+    def exportar_auditoria_jsonl() -> PlainTextResponse:
+        srv = obtener_servicio()
+        ruta = srv.bitacora.ruta_jsonl
+        contenido = ruta.read_text(encoding="utf-8") if ruta.exists() else ""
+        return PlainTextResponse(
+            content=contenido,
+            media_type="application/x-ndjson; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="auditoria_la_fogata.jsonl"'},
+        )
 
     @app.get("/api/auditoria/csv")
     def exportar_auditoria_csv() -> PlainTextResponse:

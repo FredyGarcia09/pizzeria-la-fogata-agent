@@ -100,6 +100,10 @@ class Settings:
         return self.datos_dir / "auditoria.csv"
 
     @property
+    def auditoria_jsonl_path(self) -> Path:
+        return self.datos_dir / "auditoria.jsonl"
+
+    @property
     def gobernanza_json_path(self) -> Path:
         return self.datos_dir / "gobernanza.json"
 

@@ -1,5 +1,5 @@
 (() => {
-  const DT_ES_MX = "https://cdn.datatables.net/plug-ins/3.1.8/i18n/es-MX.json";
+  const DT_ES_MX = "/static/vendor/datatables/es-MX.json";
   const EVENTOS_AMIGABLES = {
     BLOQUEO_ENTRADA: "Mensaje bloqueado",
     HERRAMIENTA_BLOQUEADA: "Acción bloqueada",
@@ -13,6 +13,7 @@
     CONFLICTO_OFFLINE_GEMINI: "Conflicto offline + API",
     RED_BLOQUEADA: "Salida de red bloqueada",
     RED_PERMITIDA: "Salida de red permitida",
+    TURNO_ATENDIDO: "Turno atendido",
     PEDIDO_APROBADO: "Pedido aprobado",
     PEDIDO_RECHAZADO: "Pedido rechazado",
   };
@@ -37,6 +38,7 @@
   const switchMotorInferencia = document.getElementById("switch-motor-inferencia");
   const textoModoRed = document.getElementById("texto-modo-red");
   const textoMotorInferencia = document.getElementById("texto-motor-inferencia");
+  const badgeEstadoOperativo = document.getElementById("badge-estado-operativo");
   const btnParo = document.getElementById("btn-kill-switch");
   const textoEstadoServicio = document.getElementById("texto-estado-servicio");
 
@@ -172,6 +174,7 @@
       await cargarHilos();
       await cargarPedidos();
       await cargarAuditoria();
+      await cargarMonitoreo();
     } catch {
       mostrarToast("No se pudo enviar el mensaje. Intenta de nuevo.", "danger");
     } finally {
@@ -315,6 +318,14 @@
           : `Local (${estado.dispositivo_local || "CPU"}) activo sin depender de internet.`;
       }
     }
+    if (badgeEstadoOperativo && estado.modo_red && estado.motor_inferencia) {
+      const modoTxt = estado.modo_red === "online" ? "Online" : "Offline";
+      const motorTxt =
+        estado.motor_inferencia === "gemini"
+          ? "Nube"
+          : `Local (${estado.dispositivo_local || "CPU"})`;
+      badgeEstadoOperativo.textContent = `${modoTxt} · ${motorTxt}`;
+    }
     servicioPausado = Boolean(estado.kill_switch_activo);
     if (servicioPausado) {
       bannerPausa.classList.remove("d-none");
@@ -337,20 +348,51 @@
     actualizarUIGobernanza(await res.json());
   }
 
+  async function cargarMonitoreo() {
+    const res = await fetch("/api/monitoreo");
+    if (!res.ok) return;
+    const m = await res.json();
+    const setTxt = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+    setTxt("mon-modo-red", m.modo_red || "offline");
+    setTxt("mon-motor-dispositivo", `${m.motor_inferencia || "local"} · ${m.dispositivo || "CPU"}`);
+    setTxt("mon-modelo", m.modelo_cargado || "—");
+    setTxt("mon-latencia", m.ultima_latencia_ms != null ? `${Number(m.ultima_latencia_ms).toFixed(0)} ms` : "—");
+    setTxt("mon-cpu", m.cpu_porcentaje != null ? `${Number(m.cpu_porcentaje).toFixed(1)}%` : "—");
+    setTxt("mon-ram-proc", m.ram_proceso_mb != null ? `${Number(m.ram_proceso_mb).toFixed(0)} MB` : "—");
+    setTxt(
+      "mon-ram-sys",
+      m.ram_sistema_total_gb != null
+        ? `${Number(m.ram_sistema_usada_gb).toFixed(2)} / ${Number(m.ram_sistema_total_gb).toFixed(2)} GB (${Number(m.ram_sistema_porcentaje).toFixed(0)}%)`
+        : "—"
+    );
+  }
+
+  function badgeAccionRed(accion) {
+    const mapa = {
+      permitido: "success",
+      bloqueado: "danger",
+      local: "secondary",
+    };
+    const cls = mapa[accion] || "secondary";
+    return `<span class="badge text-bg-${cls}">${escapeHtml(accion || "local")}</span>`;
+  }
+
   async function cargarAuditoria() {
-    const res = await fetch("/api/auditoria");
+    const res = await fetch("/api/auditoria/jsonl");
     if (!res.ok) return;
     const data = await res.json();
     const registros = data.registros || [];
 
     const filas = registros.map((r) => [
-      escapeHtml((r.fecha || "").replace("T", " ")),
+      escapeHtml((r.timestamp || r.fecha || "").replace("T", " ")),
       escapeHtml(EVENTOS_AMIGABLES[r.evento] || r.evento),
-      escapeHtml(r.thread_id || "-"),
-      r.guardrails_activos === "SI"
-        ? '<span class="badge text-bg-success">Activa</span>'
-        : '<span class="badge text-bg-secondary">Apagada</span>',
-      escapeHtml(r.detalle || ""),
+      escapeHtml(`${r.modo_red || "offline"} / ${r.motor_inferencia || "local"}`),
+      badgeAccionRed(r.accion_red),
+      r.latencia_ms != null ? `${Number(r.latencia_ms).toFixed(0)} ms` : "—",
+      escapeHtml(r.detalle_sin_pii || r.detalle || ""),
     ]);
 
     if (!tablaAuditoria) {
@@ -496,14 +538,18 @@
   document.getElementById("btn-modal-rechazar").addEventListener("click", () => decidirPedido("rechazar"));
   document.getElementById("btn-refrescar-pedidos").addEventListener("click", cargarPedidos);
   document.getElementById("btn-refrescar-auditoria").addEventListener("click", cargarAuditoria);
+  const btnRefMon = document.getElementById("btn-refrescar-monitoreo");
+  if (btnRefMon) btnRefMon.addEventListener("click", cargarMonitoreo);
   document.getElementById("tab-pedidos-btn").addEventListener("shown.bs.tab", cargarPedidos);
   document.getElementById("tab-control-btn").addEventListener("shown.bs.tab", () => {
     cargarGobernanza();
+    cargarMonitoreo();
     cargarAuditoria();
   });
 
   cargarHilos();
   cargarPedidos();
   cargarGobernanza();
+  cargarMonitoreo();
   cargarAuditoria();
 })();

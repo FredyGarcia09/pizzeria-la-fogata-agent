@@ -26,15 +26,85 @@ def test_html_cdn_datatables_sin_jquery(settings_prueba):
         resp = client.get("/")
         assert resp.status_code == 200
         html = resp.text
-        assert "bootstrap@5.3.9" in html
-        assert "bootstrap-icons@1.13.2" in html
-        assert "cdn.datatables.net/3.1.8" in html
-        assert "cdn.datatables.net/buttons/4.1.4" in html
+        assert "https://cdn." not in html.lower()
+        assert "/static/vendor/bootstrap/bootstrap.min.css" in html
+        assert "/static/vendor/bootstrap-icons/bootstrap-icons.min.css" in html
+        assert "/static/vendor/datatables/dataTables.bootstrap5.min.css" in html
+        assert "/static/vendor/datatables/buttons.bootstrap5.min.css" in html
+        assert "/static/vendor/datatables/dataTables.min.js" in html
         assert "jquery" not in html.lower()
 
         js_resp = client.get("/static/app.js")
         assert js_resp.status_code == 200
-        assert "https://cdn.datatables.net/plug-ins/3.1.8/i18n/es-MX.json" in js_resp.text
+        assert "https://cdn." not in js_resp.text.lower()
+        assert "/static/vendor/datatables/es-MX.json" in js_resp.text
+
+        for ruta_ref in (
+            "/static/vendor/bootstrap/bootstrap.min.css",
+            "/static/vendor/bootstrap/bootstrap.bundle.min.js",
+            "/static/vendor/bootstrap-icons/bootstrap-icons.min.css",
+            "/static/vendor/bootstrap-icons/fonts/bootstrap-icons.woff2",
+            "/static/vendor/datatables/dataTables.min.js",
+            "/static/vendor/datatables/es-MX.json",
+        ):
+            r_asset = client.get(ruta_ref)
+            assert r_asset.status_code == 200, f"Asset local faltante: {ruta_ref}"
+
+
+def test_auditoria_jsonl_esquema_y_monitoreo(settings_prueba):
+    servicio = ServicioAgenteFogata(
+        settings_prueba,
+        llm=LLMMockSecuencial([AIMessage(content="Hola desde Pizzería La Fogata.")]),
+    )
+    app = crear_app(settings_prueba, servicio=servicio)
+    with TestClient(app) as client:
+        r_chat = client.post(
+            "/api/chat",
+            json={
+                "mensaje": "Hola, mi teléfono es 4459876543",
+                "thread_id": "hilo-mon-1",
+                "cliente_id": "cli-mon",
+            },
+        )
+        assert r_chat.status_code == 200
+        assert r_chat.json()["latencia_ms"] >= 0
+
+        r_jsonl = client.get("/api/auditoria/jsonl")
+        assert r_jsonl.status_code == 200
+        registros = r_jsonl.json()["registros"]
+        assert len(registros) >= 1
+        campos_requeridos = {
+            "timestamp",
+            "evento",
+            "thread_id",
+            "modo_red",
+            "motor_inferencia",
+            "dispositivo",
+            "modelo",
+            "herramienta",
+            "destino_red",
+            "accion_red",
+            "latencia_ms",
+            "tokens",
+            "detalle_sin_pii",
+        }
+        assert campos_requeridos.issubset(set(registros[0].keys()))
+        assert registros[0]["accion_red"] in {"permitido", "bloqueado", "local"}
+        assert "4459876543" not in str(registros)
+
+        r_dl = client.get("/api/auditoria/jsonl/descargar")
+        assert r_dl.status_code == 200
+        assert "application/x-ndjson" in r_dl.headers["content-type"]
+
+        r_mon = client.get("/api/monitoreo")
+        assert r_mon.status_code == 200
+        mon = r_mon.json()
+        assert mon["modo_red"] == "offline"
+        assert mon["motor_inferencia"] == "local"
+        assert mon["dispositivo"] == "CPU"
+        assert mon["ultima_latencia_ms"] is not None
+        assert mon["ram_proceso_mb"] > 0
+        assert mon["ram_sistema_total_gb"] > 0
 
 
 def test_api_chat_hilos_pedidos_y_aprobacion(settings_prueba):
