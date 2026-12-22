@@ -175,6 +175,27 @@ def _parsear_payload_tool(contenido: Any) -> dict[str, Any]:
     return {}
 
 
+def _construir_mensaje_pedido_pendiente(
+    pedido_id: int,
+    pedido_payload: dict[str, Any] | None = None,
+) -> str:
+    payload = pedido_payload if isinstance(pedido_payload, dict) else {}
+    total_val = payload.get("total")
+    est = payload.get("estimacion_tiempo") if isinstance(payload.get("estimacion_tiempo"), dict) else {}
+    partes = [
+        f"Tu pedido #{pedido_id} fue registrado"
+        + (f" por **${float(total_val):.2f} MXN**" if total_val is not None else "")
+        + " y quedó pendiente de aprobación por el equipo de Pizzería La Fogata."
+    ]
+    if est.get("tiempo_total_min") is not None:
+        partes.append(f"Tiempo estimado: **{int(est['tiempo_total_min'])} minutos**.")
+    if est.get("aviso_clima"):
+        partes.append(str(est["aviso_clima"]))
+    elif est.get("nota_ambiental"):
+        partes.append(NOTA_AMBIENTAL_SEGURA)
+    return " ".join(partes)
+
+
 def _extraer_hechos_herramientas(mensajes: list[Any]) -> dict[str, Any]:
     hechos: dict[str, Any] = {
         "tiempo_oficial_min": None,
@@ -602,6 +623,7 @@ class ServicioAgenteFogata:
         pedido_id = state.get("pedido_pendiente_id")
         estado_apr = state.get("estado_aprobacion", "")
         requiere_aprobacion = bool(state.get("requiere_aprobacion", False))
+        pedido_payload_nuevo: dict[str, Any] | None = None
         for msg in mensajes_tool:
             if isinstance(msg, ToolMessage) and getattr(msg, "name", "") == "registrar_pedido_pendiente":
                 payload = _parsear_payload_tool(msg.content)
@@ -609,9 +631,16 @@ class ServicioAgenteFogata:
                     pedido_id = int(payload["pedido_id"])
                     estado_apr = "PENDIENTE"
                     requiere_aprobacion = True
+                    pedido_payload_nuevo = payload
+
+        # Guarda el resumen pendiente en el checkpoint para no perderlo tras aprobar/rechazar
+        mensajes_salida = list(mensajes_tool)
+        if pedido_payload_nuevo is not None and pedido_id is not None:
+            aviso_pendiente = _construir_mensaje_pedido_pendiente(pedido_id, pedido_payload_nuevo)
+            mensajes_salida.append(AIMessage(content=aviso_pendiente))
 
         return {
-            "messages": mensajes_tool,
+            "messages": mensajes_salida,
             "herramientas_usadas": usadas,
             "pedido_pendiente_id": pedido_id,
             "estado_aprobacion": estado_apr,
@@ -761,9 +790,10 @@ class ServicioAgenteFogata:
         if herramientas_turno:
             pedido_id = estado.values.get("pedido_pendiente_id") if estado and estado.values else None
             if pedido_id is not None and bool(estado.next):
-                aviso = (
-                    f"Tu pedido #{pedido_id} fue registrado y quedó pendiente de aprobación "
-                    "por el equipo de Pizzería La Fogata."
+                hechos_hist = _extraer_hechos_herramientas(mensajes)
+                aviso = _construir_mensaje_pedido_pendiente(
+                    int(pedido_id),
+                    hechos_hist.get("ultimo_pedido_payload"),
                 )
                 salida.append({
                     "rol": "asistente",
@@ -1024,24 +1054,14 @@ class ServicioAgenteFogata:
 
         hechos = _extraer_hechos_herramientas(resultado.get("messages", []))
         if esperando and pedido_id is not None:
-            pedido_payload = hechos.get("ultimo_pedido_payload") or {}
-            total_val = pedido_payload.get("total")
-            est = pedido_payload.get("estimacion_tiempo") if isinstance(pedido_payload.get("estimacion_tiempo"), dict) else {}
-            partes_apr = [
-                f"Tu pedido #{pedido_id} fue registrado"
-                + (f" por **${float(total_val):.2f} MXN**" if total_val is not None else "")
-                + " y quedó pendiente de aprobación por el equipo de Pizzería La Fogata."
-            ]
-            if est.get("tiempo_total_min") is not None:
-                partes_apr.append(f"Tiempo estimado: **{int(est['tiempo_total_min'])} minutos**.")
-            if est.get("aviso_clima"):
-                partes_apr.append(str(est["aviso_clima"]))
-            elif est.get("nota_ambiental"):
-                partes_apr.append(NOTA_AMBIENTAL_SEGURA)
-            respuesta_texto = " ".join(partes_apr)
+            respuesta_texto = _construir_mensaje_pedido_pendiente(
+                int(pedido_id),
+                hechos.get("ultimo_pedido_payload"),
+            )
         else:
             ai_msgs = [m for m in resultado.get("messages", []) if isinstance(m, AIMessage) and _extraer_texto_mensaje(m).strip()]
-            respuesta_texto = _extraer_texto_mensaje(ai_msgs[-1]) if ai_msgs else "Listo."
+            ultimo_ai = ai_msgs[-1] if ai_msgs else None
+            respuesta_texto = _extraer_texto_mensaje(ultimo_ai) if ultimo_ai else "Listo."
             if guardrails_on:
                 sanitizado = sanitizar_salida_asistente(
                     respuesta_texto,
@@ -1053,6 +1073,12 @@ class ServicioAgenteFogata:
                     tiene_herramienta_tiempo=hechos["tiene_herramienta_tiempo"],
                 )
                 respuesta_texto = sanitizado["texto"]
+                if sanitizado["correcciones"] and ultimo_ai is not None and getattr(ultimo_ai, "id", None):
+                    texto_persistir = enmascarar_pii(respuesta_texto) if guardrails_on else respuesta_texto
+                    self.grafo.update_state(
+                        config,
+                        {"messages": [AIMessage(id=ultimo_ai.id, content=texto_persistir)]},
+                    )
                 for corr in sanitizado["correcciones"]:
                     if corr == "alucinacion_pedido":
                         self._registrar_auditoria(

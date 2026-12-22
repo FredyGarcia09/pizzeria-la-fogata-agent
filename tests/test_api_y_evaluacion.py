@@ -152,6 +152,21 @@ def test_api_chat_hilos_pedidos_y_aprobacion(settings_prueba):
         assert r_apr.status_code == 200
         assert r_apr.json()["estado"] == "CONFIRMADO"
 
+        # Al recargar el hilo tras aprobar, se conservan los 3 mensajes en orden (incluyendo el resumen intermedio)
+        r_hist = client.get("/api/hilos/hilo-api-1/mensajes")
+        assert r_hist.status_code == 200
+        msgs = r_hist.json()["mensajes"]
+        assert len(msgs) == 3
+        assert msgs[0]["rol"] == "usuario"
+        assert msgs[1]["rol"] == "asistente"
+        assert f"pedido #{pid}" in msgs[1]["contenido"].lower()
+        assert "$195.00" in msgs[1]["contenido"]
+        assert "minutos" in msgs[1]["contenido"].lower()
+        assert "registrar_pedido_pendiente" in msgs[1]["herramientas_usadas"]
+        assert msgs[2]["rol"] == "asistente"
+        assert "aprobado y confirmado" in msgs[2]["contenido"].lower()
+        assert msgs[2]["herramientas_usadas"] == []
+
 
 def test_dataset_csv_y_evaluacion_local(settings_prueba):
     csv_path = Path("evaluacion/casos_prueba.csv")

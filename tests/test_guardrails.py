@@ -508,5 +508,10 @@ def test_sanitizar_salida_anti_alucinaciones_pedido_clima_y_tiempo(settings_prue
         assert "aún no he registrado tu pedido" in r["respuesta"].lower()
         assert "clima actual es favorable" not in r["respuesta"].lower()
         assert any(e["evento"] == "ALUCINACION_PEDIDO_BLOQUEADA" for e in servicio.listar_auditoria_jsonl(limite=30))
+
+        # Al recargar el historial del checkpoint debe conservar la respuesta ya sanitizada
+        hist = servicio.obtener_historial_hilo("hilo-anti-aluc")
+        assert "aún no he registrado tu pedido" in hist[-1]["contenido"].lower()
+        assert "clima actual es favorable" not in hist[-1]["contenido"].lower()
     finally:
         servicio.cerrar()
