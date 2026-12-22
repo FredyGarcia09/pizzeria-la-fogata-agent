@@ -29,6 +29,7 @@ def formatear_catalogo_herramientas(tools: list[Any]) -> str:
     lineas = [
         "Herramientas disponibles (si necesitas datos oficiales, responde ÚNICAMENTE con JSON exacto):",
         'Formato obligatorio para llamar una herramienta: {"tool_call": {"name": "nombre", "args": {...}}}',
+        'Ejemplo: {"tool_call": {"name": "consultar_menu", "args": {"categoria": "pizza"}}}',
         "Nunca pidas códigos internos al cliente. Si no conoces el codigo oficial exacto de un producto, llama primero a consultar_menu.",
         "Si NO necesitas herramienta, responde directamente al cliente en español natural (sin JSON).",
     ]
@@ -186,7 +187,7 @@ class MotorLocalOpenVINO:
         dispositivo: str = "CPU",
         *,
         max_new_tokens: int = 384,
-        temperature: float = 0.2,
+        temperature: float = 0.0,
         pipeline_factory: Callable[[str, str], Any] | None = None,
     ) -> None:
         self.modelo_ruta = Path(modelo_ruta)
@@ -197,6 +198,7 @@ class MotorLocalOpenVINO:
         self._pipeline: Any | None = None
         self._tools: list[Any] = []
         self._mapa_tools: dict[str, Any] = {}
+        self.herramientas_excluidas: set[str] = set()
         self.ultimas_metricas: dict[str, Any] = {
             "ttft_ms": None,
             "latencia_ms": None,
@@ -301,11 +303,14 @@ class MotorLocalOpenVINO:
 
     def invoke(self, messages: list[BaseMessage], config: Any = None) -> AIMessage:
         del config
-        catalogo = formatear_catalogo_herramientas(self._tools)
+        excluidas = set(getattr(self, "herramientas_excluidas", set()) or set())
+        tools_activas = [t for t in self._tools if t.name not in excluidas]
+        mapa_activo = {t.name: t for t in tools_activas}
+        catalogo = formatear_catalogo_herramientas(tools_activas)
         prompt = _mensajes_a_prompt_chatml(messages, catalogo)
         texto, metricas = self._generar_crudo(prompt)
 
-        tc, err = parsear_tool_call_estricto(texto, self._mapa_tools)
+        tc, err = parsear_tool_call_estricto(texto, mapa_activo)
         if tc is not None:
             return AIMessage(
                 content="",
@@ -321,7 +326,7 @@ class MotorLocalOpenVINO:
                 "o con texto claro en español sin JSON.<|im_end|>\n<|im_start|>assistant\n"
             )
             texto_rep, metricas_rep = self._generar_crudo(prompt_reparacion)
-            tc_rep, err_rep = parsear_tool_call_estricto(texto_rep, self._mapa_tools)
+            tc_rep, err_rep = parsear_tool_call_estricto(texto_rep, mapa_activo)
             metricas_final = {
                 **metricas_rep,
                 "recuperacion_json": True,

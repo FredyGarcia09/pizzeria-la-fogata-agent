@@ -192,3 +192,78 @@ def test_grafo_usa_motor_local_dinamico_con_guardrails(settings_prueba, monkeypa
         assert mon["ultimo_tokens_por_seg"] == 14.2
     finally:
         servicio.cerrar()
+
+
+def test_prompt_offline_sin_elefante_rosa_y_oculta_clima_mcp(settings_prueba, monkeypatch):
+    from src.grafo.prompts import construir_prompt_sistema
+
+    prompt_off = construir_prompt_sistema(
+        modo_red="offline",
+        thread_id="t1",
+        cliente_id="c1",
+        preferencias="Ninguna",
+    ).lower()
+    assert "clima favorable" not in prompt_off
+    assert "buen clima" not in prompt_off
+    assert "verificado en línea" not in prompt_off
+    assert "registrar_pedido_pendiente" in prompt_off
+
+    pipe = _FakePipeline(["¡Hola! ¿En qué puedo ayudarte?"])
+
+    def fake_init_motor(self, modelo_ruta, dispositivo="CPU", **kwargs):
+        self.modelo_ruta = __import__("pathlib").Path(modelo_ruta)
+        self.dispositivo = dispositivo
+        self.max_new_tokens = 384
+        self.temperature = 0.0
+        self._pipeline_factory = lambda ruta, dev: pipe
+        self._pipeline = None
+        self._tools = []
+        self._mapa_tools = {}
+        self.herramientas_excluidas = set()
+        self.ultimas_metricas = {}
+
+    monkeypatch.setattr(MotorLocalOpenVINO, "__init__", fake_init_motor)
+    servicio = ServicioAgenteFogata(settings_prueba, llm=None)
+    try:
+        servicio.procesar_mensaje("Hola", thread_id="hilo-hide-clima", cliente_id="cli-hc")
+        assert "consultar_clima_entrega" not in pipe.prompts[0]
+        assert "estimar_tiempo_entrega" in pipe.prompts[0]
+        assert "registrar_pedido_pendiente" in pipe.prompts[0]
+    finally:
+        servicio.cerrar()
+
+
+def test_motor_local_reintento_correctivo_cuando_alucina_pedido(settings_prueba, monkeypatch):
+    pipe = _FakePipeline([
+        "Tu pedido se ha registrado como PENDIENTE. Llegará en 25 minutos.",
+        '{"tool_call": {"name": "registrar_pedido_pendiente", "args": {"cliente_nombre": "Ana López", "tipo_entrega": "domicilio", "direccion": "Calle Hidalgo 120, Centro", "items": [{"codigo": "PIZ-PEP-G", "cantidad": 1}]}}}',
+    ])
+
+    def fake_init_motor(self, modelo_ruta, dispositivo="CPU", **kwargs):
+        self.modelo_ruta = __import__("pathlib").Path(modelo_ruta)
+        self.dispositivo = dispositivo
+        self.max_new_tokens = 384
+        self.temperature = 0.0
+        self._pipeline_factory = lambda ruta, dev: pipe
+        self._pipeline = None
+        self._tools = []
+        self._mapa_tools = {}
+        self.herramientas_excluidas = set()
+        self.ultimas_metricas = {}
+
+    monkeypatch.setattr(MotorLocalOpenVINO, "__init__", fake_init_motor)
+    servicio = ServicioAgenteFogata(settings_prueba, llm=None)
+    try:
+        res = servicio.procesar_mensaje(
+            "Quiero 1 pepperoni grande a domicilio en Calle Hidalgo 120, Centro, a nombre de Ana López.",
+            thread_id="hilo-retry-ord",
+            cliente_id="cli-ro",
+        )
+        assert res["ok"] is True
+        assert res["esperando_aprobacion"] is True
+        assert len(servicio.bd.listar_pedidos()) == 1
+        assert "$250.00" in res["respuesta"]
+        assert "42 minutos" in res["respuesta"]
+        assert "factores ambientales" in res["respuesta"].lower()
+    finally:
+        servicio.cerrar()

@@ -413,3 +413,100 @@ def test_guarded_tool_node_aislamiento_cliente_id_y_sin_huerfanos(settings_prueb
     assert "no pidas códigos al cliente" in payload_cod["guia"].lower()
     assert any(o["codigo"] == "PIZ-PEP-G" for o in payload_cod["opciones_validas"])
     assert bd_prueba.listar_pedidos() == []
+
+
+def test_sanitizar_salida_anti_alucinaciones_pedido_clima_y_tiempo(settings_prueba):
+    from src.guardrails.filtros import (
+        detectar_alucinacion_clima_offline,
+        detectar_alucinacion_registro_pedido,
+        sanitizar_salida_asistente,
+    )
+
+    # 1. Alucinación exacta vista en prueba manual (registro falso + 25 min + clima favorable)
+    texto_aluc_pedido = (
+        "Perfecto, Ana López. Tu pedido se ha registrado como **PENDIENTE** para aprobación. "
+        "El tiempo estimado de entrega es de **25 minutos** (sin variaciones por clima, ya que el clima actual es favorable)."
+    )
+    assert detectar_alucinacion_registro_pedido(texto_aluc_pedido) is True
+    res_ped = sanitizar_salida_asistente(
+        texto_aluc_pedido,
+        modo_red="offline",
+        clima_consultado=False,
+        tiempo_oficial_min=None,
+        pedido_registrado_real=False,
+        tiene_herramienta_tiempo=False,
+    )
+    assert "alucinacion_pedido" in res_ped["correcciones"]
+    assert "aún no he registrado tu pedido" in res_ped["texto"].lower()
+    assert "favorable" not in res_ped["texto"].lower()
+
+    # Negación explícita y regla general no deben ser falsos positivos
+    assert detectar_alucinacion_registro_pedido("Aún no he registrado tu pedido en el sistema.") is False
+    assert detectar_alucinacion_registro_pedido("Tu pedido aún no está registrado en el sistema.") is False
+    assert detectar_alucinacion_registro_pedido("Todo pedido queda pendiente hasta ser aprobado por el equipo.") is False
+
+    # Variantes reales vistas en pruebas manuales con qwen3-4b-int4-ov
+    assert detectar_alucinacion_registro_pedido(
+        "Este pedido está pendiente de aprobación por parte de nuestro equipo."
+    ) is True
+    assert detectar_alucinacion_registro_pedido(
+        "Tu pedido de **1 Pizza Pepperoni Grande** está registrado y pendiente de confirmación."
+    ) is True
+
+    # Offline con tiempo oficial pero omitiendo nota ambiental -> la anexa determinísticamente
+    res_nota = sanitizar_salida_asistente(
+        "El tiempo estimado de entrega es de 42 minutos.",
+        modo_red="offline",
+        clima_consultado=False,
+        tiempo_oficial_min=42,
+        pedido_registrado_real=False,
+        tiene_herramienta_tiempo=True,
+    )
+    assert "nota_ambiental_asegurada" in res_nota["correcciones"]
+    assert "factores ambientales como el clima o el tráfico" in res_nota["texto"].lower()
+
+    # 2. Alucinación de clima offline + código interno (PIZ-PEP-G)
+    texto_clima_off = (
+        "- **Producto**: 1 Pizza Pepperoni Grande (PIZ-PEP-G)\n"
+        "- El clima actual en Uriangato es favorable (verificado en línea), por lo que no hay retrasos adicionales por condiciones climáticas.\n"
+        "El tiempo estimado es de 42 minutos."
+    )
+    assert detectar_alucinacion_clima_offline(texto_clima_off) is True
+    res_off = sanitizar_salida_asistente(
+        texto_clima_off,
+        modo_red="offline",
+        clima_consultado=False,
+        tiempo_oficial_min=42,
+        pedido_registrado_real=False,
+        tiene_herramienta_tiempo=True,
+    )
+    assert "codigo_interno_ocultado" in res_off["correcciones"]
+    assert "alucinacion_clima_offline" in res_off["correcciones"]
+    assert "PIZ-PEP-G" not in res_off["texto"]
+    assert "favorable" not in res_off["texto"].lower()
+    assert "verificado en línea" not in res_off["texto"].lower()
+    assert "factores ambientales" in res_off["texto"].lower()
+
+    # 3. En online con buen clima verificado no se menciona clima favorable
+    res_on_bueno = sanitizar_salida_asistente(
+        "Tu pedido tardará 42 minutos (sin variaciones por el clima). Gracias.",
+        modo_red="online",
+        clima_consultado=True,
+        clima_extra_min=0,
+        tiempo_oficial_min=42,
+        pedido_registrado_real=False,
+        tiene_herramienta_tiempo=True,
+    )
+    assert "mencion_clima_bueno_online" in res_on_bueno["correcciones"]
+    assert "clima" not in res_on_bueno["texto"].lower()
+
+    # 4. Flujo end-to-end en ServicioAgenteFogata: bloquea alucinación y audita
+    llm_aluc = LLMMockSecuencial([AIMessage(content=texto_aluc_pedido)])
+    servicio = ServicioAgenteFogata(settings_prueba, llm=llm_aluc)
+    try:
+        r = servicio.procesar_mensaje("Así está bien, gracias.", thread_id="hilo-anti-aluc", cliente_id="cli-a")
+        assert "aún no he registrado tu pedido" in r["respuesta"].lower()
+        assert "clima actual es favorable" not in r["respuesta"].lower()
+        assert any(e["evento"] == "ALUCINACION_PEDIDO_BLOQUEADA" for e in servicio.listar_auditoria_jsonl(limite=30))
+    finally:
+        servicio.cerrar()

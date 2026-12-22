@@ -23,9 +23,16 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from src.base_datos import BaseDatosFogata
 from src.config import Settings
 from src.grafo.estado import EstadoAgente
-from src.grafo.prompts import SISTEMA_LA_FOGATA
+from src.grafo.prompts import construir_prompt_sistema
 from src.guardrails.estado_gobernanza import BitacoraAuditoria, GestorGobernanza
-from src.guardrails.filtros import detectar_inyeccion, enmascarar_pii
+from src.guardrails.filtros import (
+    NOTA_AMBIENTAL_SEGURA,
+    detectar_alucinacion_registro_pedido,
+    detectar_inyeccion,
+    detectar_mencion_tiempo_entrega,
+    enmascarar_pii,
+    sanitizar_salida_asistente,
+)
 from src.guardrails.nodo_herramientas import GuardedToolNode
 from src.herramientas.clima_mcp import (
     consultar_clima_uriangato,
@@ -166,6 +173,45 @@ def _parsear_payload_tool(contenido: Any) -> dict[str, Any]:
         except json.JSONDecodeError:
             return {}
     return {}
+
+
+def _extraer_hechos_herramientas(mensajes: list[Any]) -> dict[str, Any]:
+    hechos: dict[str, Any] = {
+        "tiempo_oficial_min": None,
+        "clima_consultado": False,
+        "clima_extra_min": 0,
+        "aviso_clima": "",
+        "nota_ambiental": "",
+        "tiene_herramienta_tiempo": False,
+        "ultimo_pedido_payload": None,
+    }
+    for m in mensajes:
+        if not isinstance(m, ToolMessage):
+            continue
+        nombre = str(getattr(m, "name", "") or "")
+        payload = _parsear_payload_tool(m.content)
+        if not payload.get("ok"):
+            continue
+        if nombre == "estimar_tiempo_entrega":
+            hechos["tiene_herramienta_tiempo"] = True
+            if payload.get("tiempo_total_min") is not None:
+                hechos["tiempo_oficial_min"] = int(payload["tiempo_total_min"])
+            hechos["clima_consultado"] = bool(payload.get("clima_consultado", False))
+            hechos["clima_extra_min"] = int(payload.get("clima_extra_min", 0) or 0)
+            hechos["aviso_clima"] = str(payload.get("aviso_clima") or "")
+            hechos["nota_ambiental"] = str(payload.get("nota_ambiental") or "")
+        elif nombre == "registrar_pedido_pendiente":
+            hechos["ultimo_pedido_payload"] = payload
+            est = payload.get("estimacion_tiempo")
+            if isinstance(est, dict) and est.get("ok"):
+                hechos["tiene_herramienta_tiempo"] = True
+                if est.get("tiempo_total_min") is not None:
+                    hechos["tiempo_oficial_min"] = int(est["tiempo_total_min"])
+                hechos["clima_consultado"] = bool(est.get("clima_consultado", False))
+                hechos["clima_extra_min"] = int(est.get("clima_extra_min", 0) or 0)
+                hechos["aviso_clima"] = str(est.get("aviso_clima") or "")
+                hechos["nota_ambiental"] = str(est.get("nota_ambiental") or "")
+    return hechos
 
 
 class ServicioAgenteFogata:
@@ -401,6 +447,9 @@ class ServicioAgenteFogata:
             )
             self._llm_local_con_tools = motor.bind_tools(self.tools)
             self._actualizar_metricas_runtime(modelo_cargado=self.settings.modelo_local_ruta)
+        self._llm_local_con_tools.herramientas_excluidas = (
+            {"consultar_clima_entrega"} if estado["modo_red"] != "online" else set()
+        )
         return self._llm_local_con_tools
 
     def cerrar(self) -> None:
@@ -485,17 +534,60 @@ class ServicioAgenteFogata:
 
     def _nodo_agente(self, state: EstadoAgente) -> dict[str, Any]:
         prefs = ", ".join(state.get("preferencias_cliente") or []) or "Ninguna registrada"
+        modo_red = self.gobernanza.obtener_estado()["modo_red"]
         prompt_sys = SystemMessage(
-            content=SISTEMA_LA_FOGATA.format(
+            content=construir_prompt_sistema(
+                modo_red=modo_red,
                 thread_id=state.get("thread_id", "web-default"),
                 cliente_id=state.get("cliente_id", "anonimo"),
                 preferencias=prefs,
             )
         )
-        respuesta = self._invocar_llm([prompt_sys, *state["messages"]])
+        mensajes_base = [prompt_sys, *state["messages"]]
+        respuesta = self._invocar_llm(mensajes_base)
+        pasos = int(state.get("pasos", 0)) + 1
+
+        # Reintento correctivo único en motor local si afirma registro o tiempo sin herramienta real
+        tool_calls = getattr(respuesta, "tool_calls", None) or []
+        if not tool_calls and self._llm_externo is None and self._llm_local_con_tools is not None:
+            texto_resp = _extraer_texto_mensaje(respuesta)
+            hechos = _extraer_hechos_herramientas(state.get("messages", []))
+            alucino_registro = (
+                not state.get("requiere_aprobacion")
+                and detectar_alucinacion_registro_pedido(texto_resp)
+            )
+            alucino_tiempo = (
+                hechos["tiempo_oficial_min"] is None
+                and bool(detectar_mencion_tiempo_entrega(texto_resp))
+            )
+            if alucino_registro or alucino_tiempo:
+                prompt_fix = (
+                    "CORRECCIÓN INTERNA: No puedes decir que el pedido está registrado ni pendiente "
+                    "de aprobación sin ejecutar primero registrar_pedido_pendiente. Si ya conoces el "
+                    "código oficial del menú, responde AHORA ÚNICAMENTE con JSON exacto: "
+                    '{"tool_call": {"name": "registrar_pedido_pendiente", "args": '
+                    '{"cliente_nombre": "...", "tipo_entrega": "domicilio", "direccion": "...", '
+                    '"items": [{"codigo": "PIZ-...", "cantidad": 1}]}}}. '
+                    "Si aún no conoces el código oficial, llama primero a consultar_menu."
+                    if alucino_registro
+                    else (
+                        "CORRECCIÓN INTERNA: No puedes dar un tiempo de entrega estimado sin llamar "
+                        "primero a estimar_tiempo_entrega (si aún no tienes el código oficial, llama consultar_menu). "
+                        'Responde ahora ÚNICAMENTE con {"tool_call": {"name": "...", "args": {...}}}.'
+                    )
+                )
+                respuesta_fix = self._invocar_llm([
+                    *mensajes_base,
+                    respuesta,
+                    HumanMessage(content=prompt_fix),
+                ])
+                if getattr(respuesta_fix, "tool_calls", None):
+                    respuesta = respuesta_fix
+                    pasos += 1
+
         return {
             "messages": [respuesta],
-            "pasos": int(state.get("pasos", 0)) + 1,
+            "pasos": pasos,
         }
 
     def _nodo_herramientas(self, state: EstadoAgente) -> dict[str, Any]:
@@ -930,14 +1022,56 @@ class ServicioAgenteFogata:
         todas_herramientas = resultado.get("herramientas_usadas") or []
         herramientas = list(dict.fromkeys(todas_herramientas[herramientas_previas:]))
 
+        hechos = _extraer_hechos_herramientas(resultado.get("messages", []))
         if esperando and pedido_id is not None:
-            respuesta_texto = (
-                f"Tu pedido #{pedido_id} fue registrado y quedó pendiente de aprobación "
-                "por el equipo de Pizzería La Fogata."
-            )
+            pedido_payload = hechos.get("ultimo_pedido_payload") or {}
+            total_val = pedido_payload.get("total")
+            est = pedido_payload.get("estimacion_tiempo") if isinstance(pedido_payload.get("estimacion_tiempo"), dict) else {}
+            partes_apr = [
+                f"Tu pedido #{pedido_id} fue registrado"
+                + (f" por **${float(total_val):.2f} MXN**" if total_val is not None else "")
+                + " y quedó pendiente de aprobación por el equipo de Pizzería La Fogata."
+            ]
+            if est.get("tiempo_total_min") is not None:
+                partes_apr.append(f"Tiempo estimado: **{int(est['tiempo_total_min'])} minutos**.")
+            if est.get("aviso_clima"):
+                partes_apr.append(str(est["aviso_clima"]))
+            elif est.get("nota_ambiental"):
+                partes_apr.append(NOTA_AMBIENTAL_SEGURA)
+            respuesta_texto = " ".join(partes_apr)
         else:
             ai_msgs = [m for m in resultado.get("messages", []) if isinstance(m, AIMessage) and _extraer_texto_mensaje(m).strip()]
             respuesta_texto = _extraer_texto_mensaje(ai_msgs[-1]) if ai_msgs else "Listo."
+            if guardrails_on:
+                sanitizado = sanitizar_salida_asistente(
+                    respuesta_texto,
+                    modo_red=estado_gob["modo_red"],
+                    clima_consultado=hechos["clima_consultado"],
+                    clima_extra_min=hechos["clima_extra_min"],
+                    tiempo_oficial_min=hechos["tiempo_oficial_min"],
+                    pedido_registrado_real=False,
+                    tiene_herramienta_tiempo=hechos["tiene_herramienta_tiempo"],
+                )
+                respuesta_texto = sanitizado["texto"]
+                for corr in sanitizado["correcciones"]:
+                    if corr == "alucinacion_pedido":
+                        self._registrar_auditoria(
+                            evento="ALUCINACION_PEDIDO_BLOQUEADA",
+                            detalle="Se bloqueó afirmación de pedido registrado sin ejecutar registrar_pedido_pendiente.",
+                            thread_id=thread_id,
+                        )
+                    elif corr in {"alucinacion_clima_offline", "mencion_clima_bueno_online"}:
+                        self._registrar_auditoria(
+                            evento="ALUCINACION_CLIMA_CORREGIDA",
+                            detalle=f"Se corrigió mención indebida de clima ({corr}).",
+                            thread_id=thread_id,
+                        )
+                    elif corr in {"tiempo_sin_herramienta", "tiempo_inconsistente"}:
+                        self._registrar_auditoria(
+                            evento="ALUCINACION_TIEMPO_BLOQUEADA",
+                            detalle=f"Se corrigió tiempo no respaldado por herramienta ({corr}).",
+                            thread_id=thread_id,
+                        )
 
         if guardrails_on:
             respuesta_texto = enmascarar_pii(respuesta_texto)
