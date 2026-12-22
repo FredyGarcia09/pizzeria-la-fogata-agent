@@ -336,9 +336,20 @@ def test_visibilidad_herramientas_en_chat_y_historial_y_fixes_js(settings_prueba
         assert "data-herramienta" in js
         assert "pedidoSeleccionadoThreadId" in js
         assert "pedidoSeleccionadoThreadId === hiloActual" in js
+        assert "function formatearInlineMarkdown(" in js
         assert "function formatearMensajeAsistente(" in js
-        assert 'escapeHtml(texto).replace(/\\*\\*([^*\n]+?)\\*\\*/g, "<strong>$1</strong>")' in js or "escapeHtml(texto).replace(/\\*\\*([^*" in js
+        assert "escapeHtml(matchUl[1].trim())" in js
+        assert "escapeHtml(matchOl[1].trim())" in js
+        assert "<strong>$1</strong>" in js
+        assert "<em>$1</em>" in js
+        assert "<code>$1</code>" in js
         assert 'rol === "asistente" ? formatearMensajeAsistente(texto) : escapeHtml(texto)' in js
+
+        r_root = client.get("/")
+        assert r_root.status_code == 200
+        assert r_root.headers.get("cache-control") == "no-cache"
+        assert "/static/app.js?v=u5-3" in r_root.text
+        assert "/static/styles.css?v=u5-3" in r_root.text
 
 
 def test_dataset_csv_incluye_adversarios_sutiles():

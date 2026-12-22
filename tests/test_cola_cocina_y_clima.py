@@ -107,7 +107,10 @@ def test_calculo_determinista_cola_cocina_y_exclusiones(bd_prueba):
     assert res_dom["clima_extra_min"] == 0
     assert res_dom["tiempo_total_min"] == 34 + 19 + 15
     assert res_dom["mencionar_clima"] is False
+    assert res_dom["clima_consultado"] is False
     assert res_dom["nota_ambiental"] == NOTA_AMBIENTAL_OFFLINE
+    assert "no afirmes que el clima actual es bueno" in res_dom["instruccion_respuesta"].lower()
+    assert "clima o el tráfico" in res_dom["instruccion_respuesta"].lower()
     assert "no pude consultar el clima" not in res_dom["mensaje"].lower()
 
     # Sucursal: traslado = 0
@@ -140,15 +143,18 @@ def test_regla_clima_online_domicilio(bd_prueba, clima, extra_esperado, menciona
         consultar_clima_fn=lambda: clima,
     )
     assert res["ok"] is True
+    assert res["clima_consultado"] is True
     assert res["clima_extra_min"] == extra_esperado
     assert res["mencionar_clima"] is mencionar
     assert res["tiempo_total_min"] == 25 + 0 + 15 + extra_esperado
     if not mencionar:
         assert res["aviso_clima"] == ""
         assert "clima" not in res["mensaje"].lower()
+        assert "no menciones el clima" in res["instruccion_respuesta"].lower()
     else:
         assert res["aviso_clima"] != ""
         assert str(extra_esperado) in res["aviso_clima"]
+        assert "minutos adicionales" in res["instruccion_respuesta"].lower()
 
 
 def test_rag_usa_lexico_directo_en_offline_sin_llamar_embedder(settings_prueba):

@@ -67,12 +67,76 @@
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function formatearInlineMarkdown(lineaEscapada) {
+    // Se ejecuta siempre sobre texto ya escapado con escapeHtml (anti-XSS)
+    return lineaEscapada
+      .replace(/`([^`\n]+?)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/(?<!\*)\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?!\*)/g, "<em>$1</em>");
   }
 
   function formatearMensajeAsistente(texto) {
-    // Escapa HTML primero para impedir XSS al renderizar negritas **texto**
-    return escapeHtml(texto).replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+    const lineas = String(texto ?? "").replace(/\r\n?/g, "\n").split("\n");
+    const bloques = [];
+    let parrafo = [];
+    let tipoLista = null;
+    let itemsLista = [];
+
+    const cerrarParrafo = () => {
+      if (parrafo.length) {
+        bloques.push(`<p class="mb-2">${parrafo.join("<br>")}</p>`);
+        parrafo = [];
+      }
+    };
+
+    const cerrarLista = () => {
+      if (tipoLista && itemsLista.length) {
+        const cls = "mb-2 ps-3";
+        bloques.push(`<${tipoLista} class="${cls}">${itemsLista.map((i) => `<li>${i}</li>`).join("")}</${tipoLista}>`);
+      }
+      tipoLista = null;
+      itemsLista = [];
+    };
+
+    for (const lineaRaw of lineas) {
+      const linea = lineaRaw.trim();
+      if (!linea) {
+        cerrarParrafo();
+        cerrarLista();
+        continue;
+      }
+
+      const matchUl = lineaRaw.match(/^\s*[-*•]\s+(.+)$/);
+      const matchOl = lineaRaw.match(/^\s*\d+\.\s+(.+)$/);
+      const matchHeading = lineaRaw.match(/^\s*#{1,3}\s+(.+)$/);
+
+      if (matchUl) {
+        cerrarParrafo();
+        if (tipoLista !== "ul") cerrarLista();
+        tipoLista = "ul";
+        itemsLista.push(formatearInlineMarkdown(escapeHtml(matchUl[1].trim())));
+      } else if (matchOl) {
+        cerrarParrafo();
+        if (tipoLista !== "ol") cerrarLista();
+        tipoLista = "ol";
+        itemsLista.push(formatearInlineMarkdown(escapeHtml(matchOl[1].trim())));
+      } else if (matchHeading) {
+        cerrarParrafo();
+        cerrarLista();
+        bloques.push(`<div class="fw-semibold mb-1">${formatearInlineMarkdown(escapeHtml(matchHeading[1].trim()))}</div>`);
+      } else {
+        cerrarLista();
+        parrafo.push(formatearInlineMarkdown(escapeHtml(linea)));
+      }
+    }
+
+    cerrarParrafo();
+    cerrarLista();
+    return bloques.join("") || escapeHtml(texto);
   }
 
   function agregarBurbuja(rol, texto, acciones = []) {

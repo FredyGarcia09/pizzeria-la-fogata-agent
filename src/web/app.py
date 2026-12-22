@@ -97,7 +97,7 @@ def crear_app(
 
     @app.get("/")
     def inicio() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/salud")
     def salud() -> dict[str, Any]:

@@ -218,6 +218,7 @@ def estimar_tiempo_pedido(
     traslado = traslado_base if modo == "domicilio" else 0
 
     modo_red_norm = str(modo_red or "offline").strip().lower()
+    clima_consultado = False
     clima_extra = 0
     mencionar_clima = False
     motivo_clima = ""
@@ -228,6 +229,7 @@ def estimar_tiempo_pedido(
         if modo == "domicilio" and consultar_clima_fn is not None:
             clima = _llamar_clima_fn(consultar_clima_fn, herramienta_clima)
             if isinstance(clima, dict) and clima.get("ok"):
+                clima_consultado = True
                 clima_extra, motivo_clima = _evaluar_extra_clima(
                     clima,
                     extra_lluvia=extra_lluvia,
@@ -244,6 +246,20 @@ def estimar_tiempo_pedido(
     else:
         nota_ambiental = NOTA_AMBIENTAL_OFFLINE
 
+    if nota_ambiental:
+        instruccion_respuesta = (
+            "NO afirmes que el clima actual es bueno ni que no afecta el pedido, "
+            "ni menciones que no pudiste consultar el clima o que no hay internet. "
+            "Indica de forma natural que el tiempo estimado está sujeto a variaciones "
+            "por factores ambientales (como el clima o el tráfico)."
+        )
+    elif clima_consultado and clima_extra > 0:
+        instruccion_respuesta = f"Avisa amablemente que puede tardar unos minutos adicionales por {motivo_clima}."
+    elif clima_consultado:
+        instruccion_respuesta = "Clima favorable verificado: NO menciones el clima en tu respuesta."
+    else:
+        instruccion_respuesta = "No menciones el clima en tu respuesta."
+
     tiempo_total = prep_actual + espera_cola + traslado + clima_extra
     partes_msg = [f"Tiempo estimado: {tiempo_total} minutos."]
     if aviso_clima:
@@ -259,12 +275,14 @@ def estimar_tiempo_pedido(
         "espera_cola_min": espera_cola,
         "pedidos_en_cola": len(pedidos_activos),
         "traslado_min": traslado,
+        "clima_consultado": clima_consultado,
         "clima_extra_min": clima_extra,
         "tiempo_total_min": tiempo_total,
         "mencionar_clima": mencionar_clima,
         "motivo_clima": motivo_clima,
         "aviso_clima": aviso_clima,
         "nota_ambiental": nota_ambiental,
+        "instruccion_respuesta": instruccion_respuesta,
         "mensaje": " ".join(partes_msg),
     }
 
