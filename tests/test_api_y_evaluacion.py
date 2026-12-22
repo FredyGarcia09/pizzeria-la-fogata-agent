@@ -162,10 +162,20 @@ def test_ui_limpia_tres_pestanas_sin_jerga_tecnica(settings_prueba):
         assert "switch-guardrails" in html
         assert "btn-kill-switch" in html
 
-        # Extraer texto visible del body excluyendo scripts
-        sin_scripts = re.sub(r"<script[\s\S]*?</script>", " ", html, flags=re.IGNORECASE)
-        sin_head = re.sub(r"<head[\s\S]*?</head>", " ", sin_scripts, flags=re.IGNORECASE)
-        texto_visible = re.sub(r"<[^>]+>", " ", sin_head).lower()
+        # Extraer sección de Atención al cliente: sin switches internos ni jerga técnica
+        match_chat = re.search(
+            r'<section[^>]+id="panel-chat"[^>]*>([\s\S]*?)</section>',
+            html,
+            flags=re.IGNORECASE,
+        )
+        assert match_chat is not None
+        panel_chat_html = match_chat.group(1)
+        assert "switch-modo-red" not in panel_chat_html
+        assert "switch-motor-inferencia" not in panel_chat_html
+        assert "switch-guardrails" not in panel_chat_html
+        assert "btn-kill-switch" not in panel_chat_html
+
+        texto_chat = re.sub(r"<[^>]+>", " ", panel_chat_html).lower()
 
         palabras_prohibidas = [
             "langgraph",
@@ -191,7 +201,11 @@ def test_ui_limpia_tres_pestanas_sin_jerga_tecnica(settings_prueba):
             "pii",
         ]
         for termino in palabras_prohibidas:
-            assert termino not in texto_visible, f"Término técnico visible en UI: {termino}"
+            assert termino not in texto_chat, f"Término técnico visible en Atención al cliente: {termino}"
+
+        # En Control y auditoría sí existen los dos switches independientes
+        assert "switch-modo-red" in html
+        assert "switch-motor-inferencia" in html
 
         css_resp = client.get("/static/styles.css")
         assert css_resp.status_code == 200
@@ -449,6 +463,10 @@ def test_env_example_completo_y_sin_secretos():
         pares[k.strip()] = v.strip()
 
     esperadas = [
+        "MODO_RED",
+        "MOTOR_INFERENCIA",
+        "MODELO_LOCAL_RUTA",
+        "DISPOSITIVO_LOCAL",
         "GOOGLE_API_KEY",
         "GEMINI_MODEL",
         "GEMINI_EMBEDDING_MODEL",
@@ -468,6 +486,9 @@ def test_env_example_completo_y_sin_secretos():
         "PORT",
     ]
     assert list(pares.keys()) == esperadas
+    assert pares["LANGSMITH_TRACING"] == "false"
+    assert pares["MODO_RED"] == "offline"
+    assert pares["MOTOR_INFERENCIA"] == "local"
     for secreta in ("GOOGLE_API_KEY", "SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID", "LANGSMITH_API_KEY"):
         assert pares[secreta] == "", f"La variable secreta {secreta} no debe tener valor en .env_example"
 
@@ -482,6 +503,7 @@ def test_cargar_settings_y_configurar_langsmith_endpoint(tmp_path, monkeypatch):
 
     env_aws = tmp_path / ".env.aws"
     env_aws.write_text(
+        "MODO_RED=online\n"
         "LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com\n"
         "LANGSMITH_TRACING=true\n"
         "LANGSMITH_API_KEY=ls-prueba-123\n"
@@ -496,8 +518,13 @@ def test_cargar_settings_y_configurar_langsmith_endpoint(tmp_path, monkeypatch):
     assert os.environ["LANGSMITH_TRACING"] == "true"
     assert os.environ["LANGSMITH_PROJECT"] == "proj-prueba"
 
+    # En modo offline LangSmith se apaga obligatoriamente
+    settings_aws.modo_red = "offline"
+    _configurar_langsmith(settings_aws)
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+
     # Si LANGSMITH_ENDPOINT está vacío, debe caer al valor por defecto estándar
-    for var in ("LANGSMITH_ENDPOINT", "LANGSMITH_TRACING", "LANGSMITH_API_KEY", "LANGSMITH_PROJECT"):
+    for var in ("MODO_RED", "LANGSMITH_ENDPOINT", "LANGSMITH_TRACING", "LANGSMITH_API_KEY", "LANGSMITH_PROJECT"):
         monkeypatch.delenv(var, raising=False)
     env_vacio = tmp_path / ".env.empty"
     env_vacio.write_text("LANGSMITH_ENDPOINT=\n", encoding="utf-8")

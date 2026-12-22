@@ -34,11 +34,19 @@ from src.herramientas.preferencias import (
 )
 from src.herramientas.slack import NotificadorSlack
 from src.rag import IndiceConocimiento
+from src.seguridad.guardia_red import GuardiaRed
+from src.seguridad.politica import (
+    ConflictoPoliticaError,
+    cargar_y_verificar_politica,
+)
 
 logger = logging.getLogger(__name__)
 
 
 def _configurar_langsmith(settings: Settings) -> None:
+    if settings.modo_red != "online":
+        os.environ["LANGSMITH_TRACING"] = "false"
+        return
     if settings.langsmith_api_key:
         os.environ["LANGSMITH_API_KEY"] = settings.langsmith_api_key
         if settings.langsmith_endpoint:
@@ -46,6 +54,10 @@ def _configurar_langsmith(settings: Settings) -> None:
         if settings.langsmith_tracing:
             os.environ["LANGSMITH_TRACING"] = "true"
             os.environ["LANGSMITH_PROJECT"] = settings.langsmith_project
+        else:
+            os.environ["LANGSMITH_TRACING"] = "false"
+    else:
+        os.environ["LANGSMITH_TRACING"] = "false"
 
 
 def _extraer_texto_mensaje(mensaje: Any) -> str:
@@ -159,16 +171,42 @@ class ServicioAgenteFogata:
         notificador_slack: NotificadorSlack | None = None,
     ) -> None:
         self.settings = settings
+        if settings.politica_path.exists() and settings.politica_lock_path.exists():
+            self.settings.politica = cargar_y_verificar_politica(
+                settings.politica_path,
+                settings.politica_lock_path,
+            )
         _configurar_langsmith(settings)
 
         self.bd = BaseDatosFogata(settings.db_path)
         self.bd.inicializar()
-        self.notificador_slack = notificador_slack or NotificadorSlack(settings)
         self.gobernanza = GestorGobernanza(
             settings.gobernanza_json_path,
             guardrails_inicial=settings.guardrails_activos,
+            modo_red_inicial=settings.modo_red,
+            motor_inferencia_inicial=settings.motor_inferencia,
         )
         self.bitacora = BitacoraAuditoria(settings.auditoria_csv_path)
+        self.guardia_red = GuardiaRed(
+            obtener_modo_red=lambda: self.gobernanza.obtener_estado()["modo_red"],
+            dominios_permitidos=settings.dominios_permitidos_online,
+            bitacora=self.bitacora,
+            obtener_contexto=self._contexto_auditoria,
+            permitir_langsmith=lambda: (
+                self.gobernanza.obtener_estado()["modo_red"] == "online"
+                and bool(self.settings.langsmith_tracing)
+                and bool(self.settings.langsmith_api_key)
+            ),
+        )
+        if notificador_slack is not None:
+            self.notificador_slack = notificador_slack
+            if getattr(self.notificador_slack, "guardia_red", None) is not None:
+                self.notificador_slack.guardia_red = self.guardia_red
+        else:
+            self.notificador_slack = NotificadorSlack(settings, guardia_red=self.guardia_red)
+
+        if self.gobernanza.obtener_estado()["modo_red"] == "offline":
+            os.environ["LANGSMITH_TRACING"] = "false"
 
         self._stack = ExitStack()
         try:
@@ -183,7 +221,12 @@ class ServicioAgenteFogata:
             self.store.setup()
 
             embedder = None
-            if settings.google_api_key:
+            estado_inicial = self.gobernanza.obtener_estado()
+            if (
+                settings.google_api_key
+                and estado_inicial["modo_red"] == "online"
+                and estado_inicial["motor_inferencia"] == "gemini"
+            ):
                 embedder = GoogleGenerativeAIEmbeddings(
                     model=settings.gemini_embedding_model,
                     google_api_key=settings.google_api_key,
@@ -199,7 +242,7 @@ class ServicioAgenteFogata:
             self.tools = [
                 *crear_herramientas_pedidos(self.bd),
                 crear_herramienta_conocimiento(self.indice_rag),
-                crear_herramienta_clima(settings),
+                crear_herramienta_clima(settings, guardia_red=self.guardia_red),
                 *crear_herramientas_preferencias(self.store),
             ]
             self._tool_node = ToolNode(self.tools)
@@ -216,6 +259,19 @@ class ServicioAgenteFogata:
         except Exception:
             self._stack.close()
             raise
+
+    def _contexto_auditoria(self) -> dict[str, Any]:
+        estado = self.gobernanza.obtener_estado()
+        modelo = (
+            self.settings.gemini_model
+            if estado["motor_inferencia"] == "gemini"
+            else self.settings.modelo_local_ruta
+        )
+        return {
+            **estado,
+            "dispositivo": "Nube" if estado["motor_inferencia"] == "gemini" else self.settings.dispositivo_local,
+            "modelo": modelo,
+        }
 
     def _construir_llm_con_tools(self, llm: Any | None) -> Any | None:
         if llm is not None:
@@ -496,18 +552,78 @@ class ServicioAgenteFogata:
                 })
         return salida
 
-    def obtener_estado_gobernanza(self) -> dict[str, bool]:
-        return self.gobernanza.obtener_estado()
+    def obtener_estado_gobernanza(self) -> dict[str, Any]:
+        estado = self.gobernanza.obtener_estado()
+        return {
+            **estado,
+            "dispositivo_local": self.settings.dispositivo_local,
+            "modelo_local_ruta": self.settings.modelo_local_ruta,
+            "politica_hash_valido": True,
+        }
 
-    def establecer_guardrails(self, activos: bool, usuario: str = "panel") -> dict[str, bool]:
+    def establecer_modo_red(self, modo_red: str, usuario: str = "panel") -> dict[str, Any]:
+        estado = self.gobernanza.set_modo_red(modo_red)
+        if estado["modo_red"] == "offline":
+            os.environ["LANGSMITH_TRACING"] = "false"
+            self.indice_rag.embedder = None
+        elif self.settings.langsmith_tracing and self.settings.langsmith_api_key:
+            os.environ["LANGSMITH_TRACING"] = "true"
+        forzado = " (motor cambiado automáticamente a local)" if estado.get("motor_forzado_local") else ""
+        self.bitacora.registrar(
+            evento="CAMBIO_MODO_RED",
+            detalle=f"Modo de red cambiado a '{estado['modo_red']}' por {usuario}{forzado}.",
+            thread_id="-",
+            estado_guardrails=estado["guardrails_activos"],
+            modo_red=estado["modo_red"],
+            motor_inferencia=estado["motor_inferencia"],
+            dispositivo=self.settings.dispositivo_local if estado["motor_inferencia"] == "local" else "Nube",
+            modelo=self.settings.modelo_local_ruta if estado["motor_inferencia"] == "local" else self.settings.gemini_model,
+            accion_red="local",
+        )
+        return self.obtener_estado_gobernanza() | {"motor_forzado_local": bool(estado.get("motor_forzado_local"))}
+
+    def establecer_motor_inferencia(self, motor: str, usuario: str = "panel") -> dict[str, Any]:
+        try:
+            estado = self.gobernanza.set_motor_inferencia(motor)
+        except ConflictoPoliticaError as exc:
+            actual = self.gobernanza.obtener_estado()
+            self.bitacora.registrar(
+                evento="CONFLICTO_OFFLINE_GEMINI",
+                detalle=f"Intento bloqueado de activar motor '{motor}' en modo offline por {usuario}.",
+                thread_id="-",
+                estado_guardrails=actual["guardrails_activos"],
+                modo_red=actual["modo_red"],
+                motor_inferencia=actual["motor_inferencia"],
+                dispositivo=self.settings.dispositivo_local,
+                modelo=self.settings.modelo_local_ruta,
+                accion_red="bloqueado",
+            )
+            raise exc
+        self.bitacora.registrar(
+            evento="CAMBIO_MOTOR_INFERENCIA",
+            detalle=f"Motor de inferencia cambiado a '{estado['motor_inferencia']}' por {usuario}.",
+            thread_id="-",
+            estado_guardrails=estado["guardrails_activos"],
+            modo_red=estado["modo_red"],
+            motor_inferencia=estado["motor_inferencia"],
+            dispositivo=self.settings.dispositivo_local if estado["motor_inferencia"] == "local" else "Nube",
+            modelo=self.settings.modelo_local_ruta if estado["motor_inferencia"] == "local" else self.settings.gemini_model,
+            accion_red="local",
+        )
+        return self.obtener_estado_gobernanza()
+
+    def establecer_guardrails(self, activos: bool, usuario: str = "panel") -> dict[str, Any]:
         estado = self.gobernanza.set_guardrails(activos)
         self.bitacora.registrar(
             evento="CAMBIO_GUARDRAILS",
             detalle=f"Protección {'activada' if activos else 'desactivada'} por {usuario}.",
             thread_id="-",
             estado_guardrails=estado["guardrails_activos"],
+            modo_red=estado["modo_red"],
+            motor_inferencia=estado["motor_inferencia"],
+            accion_red="local",
         )
-        return estado
+        return self.obtener_estado_gobernanza()
 
     def establecer_kill_switch(self, activo: bool, usuario: str = "panel") -> dict[str, Any]:
         estado = self.gobernanza.set_kill_switch(activo)

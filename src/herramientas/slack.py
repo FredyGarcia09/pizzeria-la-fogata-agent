@@ -5,19 +5,38 @@ from typing import Any, Callable
 import httpx
 
 from src.config import Settings
+from src.seguridad.guardia_red import GuardiaRed
 
 
 class NotificadorSlack:
-    """Envía avisos de pedidos confirmados y alertas a Slack con respaldo simulado."""
+    """Envía avisos de pedidos confirmados y alertas a Slack con guardia de red y respaldo local."""
 
     def __init__(
         self,
         settings: Settings,
         http_post: Callable[..., Any] | None = None,
+        guardia_red: GuardiaRed | None = None,
     ) -> None:
         self.settings = settings
         self._http_post = http_post or httpx.post
+        self.guardia_red = guardia_red or GuardiaRed(
+            obtener_modo_red=lambda: settings.modo_red,
+            dominios_permitidos=settings.dominios_permitidos_online,
+        )
         self.historial_simulado: list[dict[str, Any]] = []
+
+    def _guardar_local(self, texto: str, modo: str, detalle: str) -> dict[str, Any]:
+        registro = {
+            "fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "modo": modo,
+            "texto": texto,
+        }
+        self.historial_simulado.append(registro)
+        log_path = self.settings.datos_dir / "slack_simulado.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
+        return {"ok": True, "modo": modo, "detalle": detalle}
 
     def _enviar_mensaje(self, texto: str) -> dict[str, Any]:
         webhook = self.settings.slack_webhook_url.strip()
@@ -25,6 +44,14 @@ class NotificadorSlack:
         channel_id = self.settings.slack_channel_id.strip()
 
         if webhook:
+            verificacion = self.guardia_red.verificar_url(
+                webhook,
+                servicio="slack_webhook",
+                herramienta="notificador_slack",
+            )
+            if not verificacion["permitido"]:
+                modo = "bloqueado_offline" if verificacion.get("modo_red") == "offline" else "bloqueado_red"
+                return self._guardar_local(texto, modo, verificacion["motivo"])
             try:
                 resp = self._http_post(webhook, json={"text": texto}, timeout=8.0)
                 ok = 200 <= resp.status_code < 300
@@ -33,9 +60,18 @@ class NotificadorSlack:
                 return {"ok": False, "modo": "webhook", "error": str(exc)}
 
         if bot_token and channel_id:
+            url_bot = "https://slack.com/api/chat.postMessage"
+            verificacion = self.guardia_red.verificar_url(
+                url_bot,
+                servicio="slack_bot_api",
+                herramienta="notificador_slack",
+            )
+            if not verificacion["permitido"]:
+                modo = "bloqueado_offline" if verificacion.get("modo_red") == "offline" else "bloqueado_red"
+                return self._guardar_local(texto, modo, verificacion["motivo"])
             try:
                 resp = self._http_post(
-                    "https://slack.com/api/chat.postMessage",
+                    url_bot,
                     headers={"Authorization": f"Bearer {bot_token}"},
                     json={"channel": channel_id, "text": texto},
                     timeout=8.0,
@@ -49,16 +85,11 @@ class NotificadorSlack:
             except Exception as exc:
                 return {"ok": False, "modo": "bot_api", "error": str(exc)}
 
-        registro = {
-            "fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "texto": texto,
-        }
-        self.historial_simulado.append(registro)
-        log_path = self.settings.datos_dir / "slack_simulado.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
-        return {"ok": True, "modo": "simulado", "detalle": "Sin credenciales Slack; guardado en bitácora local."}
+        return self._guardar_local(
+            texto,
+            "simulado",
+            "Sin credenciales Slack; guardado en bitácora local.",
+        )
 
     def notificar_pedido_confirmado(self, pedido: dict[str, Any]) -> dict[str, Any]:
         texto = (

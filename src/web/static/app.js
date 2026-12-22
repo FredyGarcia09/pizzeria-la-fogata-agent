@@ -8,6 +8,11 @@
     KILL_SWITCH_DESACTIVADO: "Asistente reanudado",
     BLOQUEO_KILL_SWITCH: "Bloqueado por pausa",
     CAMBIO_GUARDRAILS: "Cambio de protección",
+    CAMBIO_MODO_RED: "Cambio de modo de red",
+    CAMBIO_MOTOR_INFERENCIA: "Cambio de motor",
+    CONFLICTO_OFFLINE_GEMINI: "Conflicto offline + API",
+    RED_BLOQUEADA: "Salida de red bloqueada",
+    RED_PERMITIDA: "Salida de red permitida",
     PEDIDO_APROBADO: "Pedido aprobado",
     PEDIDO_RECHAZADO: "Pedido rechazado",
   };
@@ -28,6 +33,10 @@
   const bannerPausa = document.getElementById("banner-pausa");
   const badgePendientes = document.getElementById("badge-pendientes");
   const switchProteccion = document.getElementById("switch-guardrails");
+  const switchModoRed = document.getElementById("switch-modo-red");
+  const switchMotorInferencia = document.getElementById("switch-motor-inferencia");
+  const textoModoRed = document.getElementById("texto-modo-red");
+  const textoMotorInferencia = document.getElementById("texto-motor-inferencia");
   const btnParo = document.getElementById("btn-kill-switch");
   const textoEstadoServicio = document.getElementById("texto-estado-servicio");
 
@@ -288,6 +297,24 @@
 
   function actualizarUIGobernanza(estado) {
     switchProteccion.checked = Boolean(estado.guardrails_activos);
+    if (switchModoRed && estado.modo_red) {
+      const esOnline = estado.modo_red === "online";
+      switchModoRed.checked = esOnline;
+      if (textoModoRed) {
+        textoModoRed.textContent = esOnline
+          ? "Online: solo se permiten dominios autorizados."
+          : "Offline: sin salidas externas ni consultas en línea.";
+      }
+    }
+    if (switchMotorInferencia && estado.motor_inferencia) {
+      const esGemini = estado.motor_inferencia === "gemini";
+      switchMotorInferencia.checked = esGemini;
+      if (textoMotorInferencia) {
+        textoMotorInferencia.textContent = esGemini
+          ? "Gemini (API externa) activo en modo online."
+          : `Local (${estado.dispositivo_local || "CPU"}) activo sin depender de internet.`;
+      }
+    }
     servicioPausado = Boolean(estado.kill_switch_activo);
     if (servicioPausado) {
       bannerPausa.classList.remove("d-none");
@@ -348,6 +375,64 @@
       tablaAuditoria.rows.add(filas);
       tablaAuditoria.draw();
     }
+  }
+
+  if (switchModoRed) {
+    switchModoRed.addEventListener("change", async () => {
+      const modo = switchModoRed.checked ? "online" : "offline";
+      try {
+        const res = await fetch("/api/gobernanza/modo-red", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ modo_red: modo }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          switchModoRed.checked = !switchModoRed.checked;
+          mostrarToast(data.detail || "No se pudo cambiar el modo de red.", "danger");
+          return;
+        }
+        actualizarUIGobernanza(data);
+        if (data.motor_forzado_local) {
+          mostrarToast("Modo offline activo: motor cambiado automáticamente a local.", "warning");
+        } else {
+          mostrarToast(`Modo de red: ${modo}.`, modo === "offline" ? "success" : "info");
+        }
+        await cargarAuditoria();
+      } catch {
+        switchModoRed.checked = !switchModoRed.checked;
+        mostrarToast("No se pudo cambiar el modo de red.", "danger");
+      }
+    });
+  }
+
+  if (switchMotorInferencia) {
+    switchMotorInferencia.addEventListener("change", async () => {
+      const motor = switchMotorInferencia.checked ? "gemini" : "local";
+      try {
+        const res = await fetch("/api/gobernanza/motor-inferencia", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ motor_inferencia: motor }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          switchMotorInferencia.checked = !switchMotorInferencia.checked;
+          mostrarToast(
+            data.detail || "No se puede usar API externa en modo offline.",
+            res.status === 409 ? "warning" : "danger"
+          );
+          await cargarAuditoria();
+          return;
+        }
+        actualizarUIGobernanza(data);
+        mostrarToast(`Motor de inferencia: ${motor}.`, motor === "local" ? "success" : "info");
+        await cargarAuditoria();
+      } catch {
+        switchMotorInferencia.checked = !switchMotorInferencia.checked;
+        mostrarToast("No se pudo cambiar el motor de inferencia.", "danger");
+      }
+    });
   }
 
   switchProteccion.addEventListener("change", async () => {

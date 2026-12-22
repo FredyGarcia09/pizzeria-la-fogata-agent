@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from src.config import Settings, cargar_settings
 from src.grafo.agente import ServicioAgenteFogata
+from src.seguridad.politica import ConflictoPoliticaError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -51,6 +52,14 @@ class SolicitudGuardrails(BaseModel):
 
 class SolicitudKillSwitch(BaseModel):
     activo: bool
+
+
+class SolicitudModoRed(BaseModel):
+    modo_red: str
+
+
+class SolicitudMotorInferencia(BaseModel):
+    motor_inferencia: str
 
 
 def crear_app(
@@ -162,6 +171,22 @@ def crear_app(
     def cambiar_kill_switch(body: SolicitudKillSwitch) -> dict[str, Any]:
         srv = obtener_servicio()
         return srv.establecer_kill_switch(body.activo, usuario="panel-web")
+
+    @app.post("/api/gobernanza/modo-red")
+    def cambiar_modo_red(body: SolicitudModoRed) -> dict[str, Any]:
+        srv = obtener_servicio()
+        try:
+            return srv.establecer_modo_red(body.modo_red, usuario="panel-web")
+        except ConflictoPoliticaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/gobernanza/motor-inferencia")
+    def cambiar_motor_inferencia(body: SolicitudMotorInferencia) -> dict[str, Any]:
+        srv = obtener_servicio()
+        try:
+            return srv.establecer_motor_inferencia(body.motor_inferencia, usuario="panel-web")
+        except ConflictoPoliticaError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/auditoria")
     def listar_auditoria() -> dict[str, Any]:

@@ -43,6 +43,7 @@ def test_calculo_estimacion_despejado_vs_lluvia():
 
 
 def test_clima_mcp_primario_despejado(settings_prueba):
+    settings_prueba.modo_red = "online"
     def factory(urls):
         return ClienteMCPFalso()
 
@@ -54,6 +55,7 @@ def test_clima_mcp_primario_despejado(settings_prueba):
 
 
 def test_clima_mcp_fallback_a_respaldo_con_lluvia(settings_prueba):
+    settings_prueba.modo_red = "online"
     llamadas = []
 
     def factory(url):
@@ -75,6 +77,7 @@ def test_clima_mcp_fallback_a_respaldo_con_lluvia(settings_prueba):
 
 
 def test_clima_mcp_ambos_caidos_degradado(settings_prueba):
+    settings_prueba.modo_red = "online"
     def factory(url):
         return ClienteMCPFalso(error=RuntimeError("Servicio caído"))
 
@@ -88,6 +91,7 @@ def test_clima_mcp_ambos_caidos_degradado(settings_prueba):
 
 
 def test_clima_mcp_respaldo_usa_args_schema(settings_prueba):
+    settings_prueba.modo_red = "online"
     llamadas_args = []
 
     class ToolRespaldoEsquema:
@@ -165,6 +169,7 @@ def test_clima_mcp_respaldo_usa_args_schema(settings_prueba):
 
 
 def test_clima_mcp_formato_markdown_real(settings_prueba):
+    settings_prueba.modo_red = "online"
     class ToolMd:
         def __init__(self, name, texto):
             self.name = name

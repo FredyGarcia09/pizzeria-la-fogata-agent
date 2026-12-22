@@ -8,6 +8,7 @@ from langchain_core.tools import tool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from src.config import Settings
+from src.seguridad.guardia_red import GuardiaRed
 
 CODIGOS_LLUVIA_ADVERSO = {
     51, 53, 55, 56, 57,
@@ -287,14 +288,34 @@ def consultar_clima_uriangato(
     ciudad: str = "Uriangato",
     pais: str = "MX",
     client_factory: Callable[[str], Any] | None = None,
+    guardia_red: GuardiaRed | None = None,
 ) -> dict[str, Any]:
+    guardia = guardia_red or GuardiaRed(
+        obtener_modo_red=lambda: settings.modo_red,
+        dominios_permitidos=settings.dominios_permitidos_online,
+    )
     endpoints = [("primario", settings.mcp_weather_url)]
     if settings.mcp_weather_backup_url:
         endpoints.append(("respaldo", settings.mcp_weather_backup_url))
 
     errores: list[str] = []
+    bloqueado_alguno = False
+    offline_bloqueado = False
     for nombre_fuente, url in endpoints:
         if not url:
+            continue
+        verificacion = guardia.verificar_url(
+            url,
+            servicio="mcp_clima",
+            herramienta="consultar_clima_entrega",
+        )
+        if not verificacion["permitido"]:
+            bloqueado_alguno = True
+            if verificacion.get("modo_red") == "offline":
+                offline_bloqueado = True
+                errores.append(f"{nombre_fuente}: bloqueado en modo offline")
+                break
+            errores.append(f"{nombre_fuente}: {verificacion['motivo']}")
             continue
         try:
             res = _correr_corutina(
@@ -314,23 +335,33 @@ def consultar_clima_uriangato(
             errores.append(detalle_err)
 
     minutos_base = 30
-    return {
+    resultado: dict[str, Any] = {
         "ok": False,
         "degradado": True,
+        "bloqueado_por_red": bloqueado_alguno,
+        "modo_offline": offline_bloqueado,
         "ciudad": f"{ciudad}, {pais}",
         "minutos_estimados": minutos_base,
         "rango_estimado_minutos": [30, 45],
-        "condicion": "No disponible temporalmente",
+        "condicion": "Modo offline" if offline_bloqueado else "No disponible temporalmente",
         "errores": errores,
         "mensaje": (
-            f"No fue posible consultar el clima en tiempo real en este momento. "
-            f"Se usa la estimación base de {minutos_base} minutos "
-            f"(30 a 45 minutos si hay lluvia o clima adverso)."
+            "El tiempo estimado está sujeto a variaciones por factores ambientales."
+            if offline_bloqueado
+            else (
+                f"No fue posible consultar el clima en tiempo real en este momento. "
+                f"Se usa la estimación base de {minutos_base} minutos "
+                f"(30 a 45 minutos si hay lluvia o clima adverso)."
+            )
         ),
     }
+    return resultado
 
 
-def crear_herramienta_clima(settings: Settings) -> Any:
+def crear_herramienta_clima(
+    settings: Settings,
+    guardia_red: GuardiaRed | None = None,
+) -> Any:
     """Crea la herramienta para estimar tiempos de entrega según el clima actual."""
 
     @tool
@@ -340,6 +371,11 @@ def crear_herramienta_clima(settings: Settings) -> Any:
         Args:
             ciudad: Ciudad de entrega (por defecto 'Uriangato').
         """
-        return consultar_clima_uriangato(settings, ciudad=ciudad or "Uriangato", pais="MX")
+        return consultar_clima_uriangato(
+            settings,
+            ciudad=ciudad or "Uriangato",
+            pais="MX",
+            guardia_red=guardia_red,
+        )
 
     return consultar_clima_entrega
