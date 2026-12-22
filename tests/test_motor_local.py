@@ -65,10 +65,21 @@ def _herramientas_prueba():
 
 def test_formatear_catalogo_herramientas_compacto():
     tools = _herramientas_prueba()
-    txt = formatear_catalogo_herramientas(tools)
+
+    @tool
+    def estimar_tiempo_entrega(items: list[dict], tipo_entrega: str = "domicilio") -> dict:
+        """Calcula el tiempo estimado de entrega o recolección usando la cola real de cocina y las reglas de clima del negocio. Args: items debe incluir el codigo oficial exacto del catálogo obtenido con consultar_menu y cantidad entera entre 1 y 20; tipo_entrega puede ser domicilio o sucursal."""
+        return {"ok": True}
+
+    txt = formatear_catalogo_herramientas([*tools, estimar_tiempo_entrega])
     assert "consultar_menu" in txt
     assert "registrar_pedido_pendiente" in txt
     assert "tool_call" in txt
+    assert "Nunca pidas códigos internos al cliente" in txt
+    assert "llama primero a consultar_menu" in txt
+    # Sin recorte [:110]: conserva Args y final de la descripción
+    assert "Args: items debe incluir el codigo oficial exacto" in txt
+    assert "tipo_entrega puede ser domicilio o sucursal." in txt
 
 
 def test_parsear_tool_call_estricto_formatos_y_errores():

@@ -6,7 +6,7 @@ from langchain_core.messages import ToolMessage
 from src.base_datos import BaseDatosFogata
 from src.guardrails.estado_gobernanza import BitacoraAuditoria
 from src.guardrails.filtros import detectar_inyeccion
-from src.herramientas.pedidos import calcular_items_contra_bd
+from src.herramientas.pedidos import calcular_items_contra_bd, construir_error_items
 from src.herramientas.slack import NotificadorSlack
 
 HERRAMIENTAS_PERMITIDAS = {
@@ -140,7 +140,7 @@ class GuardedToolNode:
                         ToolMessage(
                             tool_call_id=call_id,
                             name=nombre,
-                            content=json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
+                            content=json.dumps(construir_error_items(self.bd, exc), ensure_ascii=False),
                         )
                     )
                     continue

@@ -336,6 +336,9 @@ def test_visibilidad_herramientas_en_chat_y_historial_y_fixes_js(settings_prueba
         assert "data-herramienta" in js
         assert "pedidoSeleccionadoThreadId" in js
         assert "pedidoSeleccionadoThreadId === hiloActual" in js
+        assert "function formatearMensajeAsistente(" in js
+        assert 'escapeHtml(texto).replace(/\\*\\*([^*\n]+?)\\*\\*/g, "<strong>$1</strong>")' in js or "escapeHtml(texto).replace(/\\*\\*([^*" in js
+        assert 'rol === "asistente" ? formatearMensajeAsistente(texto) : escapeHtml(texto)' in js
 
 
 def test_dataset_csv_incluye_adversarios_sutiles():

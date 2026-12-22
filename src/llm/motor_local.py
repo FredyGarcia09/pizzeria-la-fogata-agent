@@ -29,6 +29,7 @@ def formatear_catalogo_herramientas(tools: list[Any]) -> str:
     lineas = [
         "Herramientas disponibles (si necesitas datos oficiales, responde ÚNICAMENTE con JSON exacto):",
         'Formato obligatorio para llamar una herramienta: {"tool_call": {"name": "nombre", "args": {...}}}',
+        "Nunca pidas códigos internos al cliente. Si no conoces el codigo oficial exacto de un producto, llama primero a consultar_menu.",
         "Si NO necesitas herramienta, responde directamente al cliente en español natural (sin JSON).",
     ]
     for t in tools:
@@ -38,7 +39,7 @@ def formatear_catalogo_herramientas(tools: list[Any]) -> str:
             tipo = info.get("type", "any") if isinstance(info, dict) else "any"
             marca = "*" if k in req else ""
             resumen_args.append(f"{k}{marca}:{tipo}")
-        desc = " ".join((getattr(t, "description", "") or "").split())[:110]
+        desc = " ".join((getattr(t, "description", "") or "").split())
         lineas.append(f"- {t.name}({', '.join(resumen_args)}): {desc}")
     return "\n".join(lineas)
 

@@ -28,6 +28,24 @@ def validar_cantidad_entera(valor: Any) -> int:
     return valor
 
 
+class ErrorCodigoProducto(ValueError):
+    """Error de código faltante o inexistente en el catálogo SQLite."""
+
+
+def construir_error_items(bd: BaseDatosFogata, exc: ValueError) -> dict[str, Any]:
+    if isinstance(exc, ErrorCodigoProducto):
+        return {
+            "ok": False,
+            "error": str(exc),
+            "guia": "Usa el codigo exacto del menú; no pidas códigos al cliente.",
+            "opciones_validas": [
+                {"codigo": p["codigo"], "nombre": p["nombre"], "tamano": p["tamano"]}
+                for p in bd.listar_productos()
+            ],
+        }
+    return {"ok": False, "error": str(exc)}
+
+
 def calcular_items_contra_bd(
     bd: BaseDatosFogata, items: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], float]:
@@ -40,7 +58,7 @@ def calcular_items_contra_bd(
             raise ValueError("Cada elemento del pedido debe incluir código y cantidad.")
         codigo = str(item.get("codigo", "")).strip().upper()
         if not codigo:
-            raise ValueError("Falta el código del producto.")
+            raise ErrorCodigoProducto("Falta el código del producto.")
         cantidad = validar_cantidad_entera(item.get("cantidad"))
         nueva_cant = agrupados.get(codigo, 0) + cantidad
         validar_cantidad_entera(nueva_cant)
@@ -49,7 +67,7 @@ def calcular_items_contra_bd(
     productos_bd = bd.obtener_productos_por_codigos(list(agrupados.keys()))
     faltantes = [c for c in agrupados if c not in productos_bd]
     if faltantes:
-        raise ValueError(f"Productos no encontrados en el catálogo: {', '.join(faltantes)}")
+        raise ErrorCodigoProducto(f"Productos no encontrados en el catálogo: {', '.join(faltantes)}")
 
     detalle: list[dict[str, Any]] = []
     total = 0.0
@@ -171,7 +189,7 @@ def estimar_tiempo_pedido(
     try:
         detalle, _ = calcular_items_contra_bd(bd, items)
     except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+        return construir_error_items(bd, exc)
 
     cfg = politica_ajustable or {}
     capacidad_horno = max(1, int(cfg.get("capacidad_horno", 2)))
@@ -282,7 +300,7 @@ def crear_herramientas_pedidos(
             detalle, total = calcular_items_contra_bd(bd, items)
             return {"ok": True, "detalle": detalle, "total": total, "moneda": "MXN"}
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return construir_error_items(bd, exc)
 
     @tool
     def estimar_tiempo_entrega(
@@ -352,7 +370,7 @@ def crear_herramientas_pedidos(
         try:
             detalle, total = calcular_items_contra_bd(bd, items)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return construir_error_items(bd, exc)
 
         pedido = bd.crear_pedido_pendiente(
             thread_id=(thread_id or "web-default").strip(),

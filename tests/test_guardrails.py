@@ -387,3 +387,29 @@ def test_guarded_tool_node_aislamiento_cliente_id_y_sin_huerfanos(settings_prueb
     })
     assert "inconsistencia" in res_alt["messages"][0].content.lower()
     assert bd_prueba.listar_pedidos() == []
+
+    # 5. Código de producto inexistente en registrar_pedido_pendiente -> devuelve guia y opciones_validas sin insertar fila
+    import json as _json
+
+    res_cod = nodo.ejecutar({
+        "messages": [AIMessage(
+            content="",
+            tool_calls=[{
+                "id": "tc-ord-cod",
+                "name": "registrar_pedido_pendiente",
+                "args": {
+                    "cliente_nombre": "Ana López",
+                    "tipo_entrega": "domicilio",
+                    "direccion": "Calle Hidalgo 120, Centro",
+                    "items": [{"codigo": "pepperoni grande", "cantidad": 1}],
+                },
+            }],
+        )],
+        "thread_id": "hilo-ana",
+        "cliente_id": "cli-ana",
+    })
+    payload_cod = _json.loads(res_cod["messages"][0].content)
+    assert payload_cod["ok"] is False
+    assert "no pidas códigos al cliente" in payload_cod["guia"].lower()
+    assert any(o["codigo"] == "PIZ-PEP-G" for o in payload_cod["opciones_validas"])
+    assert bd_prueba.listar_pedidos() == []

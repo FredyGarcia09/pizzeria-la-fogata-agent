@@ -70,6 +70,11 @@
       .replaceAll('"', "&quot;");
   }
 
+  function formatearMensajeAsistente(texto) {
+    // Escapa HTML primero para impedir XSS al renderizar negritas **texto**
+    return escapeHtml(texto).replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+  }
+
   function agregarBurbuja(rol, texto, acciones = []) {
     const div = document.createElement("div");
     div.className = `${rol === "usuario" ? "mensaje-usuario" : "mensaje-asistente"} mb-3`;
@@ -88,7 +93,8 @@
           })
           .join("")}</div>`
       : "";
-    div.innerHTML = `<div class="burbuja">${escapeHtml(texto)}</div>${badges}`;
+    const contenidoHtml = rol === "asistente" ? formatearMensajeAsistente(texto) : escapeHtml(texto);
+    div.innerHTML = `<div class="burbuja">${contenidoHtml}</div>${badges}`;
     chatMensajes.appendChild(div);
     chatMensajes.scrollTop = chatMensajes.scrollHeight;
   }
