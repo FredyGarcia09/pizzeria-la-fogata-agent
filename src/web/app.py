@@ -16,6 +16,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 NOMBRES_ACCIONES = {
     "consultar_menu": "Menú consultado",
     "calcular_total_pedido": "Total calculado",
+    "estimar_tiempo_entrega": "Tiempo estimado",
     "registrar_pedido_pendiente": "Pedido registrado",
     "consultar_mis_pedidos": "Historial revisado",
     "consultar_politicas_faq": "Políticas consultadas",
@@ -43,6 +44,11 @@ class SolicitudChat(BaseModel):
 
 
 class SolicitudDecisionPedido(BaseModel):
+    motivo: str = Field(default="", max_length=300)
+
+
+class SolicitudEstadoPedido(BaseModel):
+    estado: str = Field(..., min_length=2, max_length=30)
     motivo: str = Field(default="", max_length=300)
 
 
@@ -156,6 +162,14 @@ def crear_app(
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "No se pudo rechazar"))
         return res
+
+    @app.post("/api/pedidos/{pedido_id}/estado")
+    def avanzar_estado_pedido(pedido_id: int, body: SolicitudEstadoPedido) -> dict[str, Any]:
+        srv = obtener_servicio()
+        try:
+            return srv.avanzar_estado_pedido(pedido_id=pedido_id, nuevo_estado=body.estado, motivo=body.motivo)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/gobernanza")
     def obtener_gobernanza() -> dict[str, Any]:

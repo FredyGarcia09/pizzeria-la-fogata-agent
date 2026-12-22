@@ -1,4 +1,5 @@
-from typing import Any
+import math
+from typing import Any, Callable
 
 from langchain_core.tools import tool
 
@@ -7,6 +8,15 @@ from src.base_datos import BaseDatosFogata
 MAX_LEN_NOMBRE = 80
 MAX_LEN_DIRECCION = 200
 MAX_LEN_NOTAS = 300
+
+CODIGOS_TORMENTA = {95, 96, 99}
+CODIGOS_LLUVIA = {
+    51, 53, 55, 56, 57,
+    61, 63, 65, 66, 67,
+    71, 73, 75, 77,
+    80, 81, 82, 85, 86,
+}
+NOTA_AMBIENTAL_OFFLINE = "El tiempo estimado está sujeto a variaciones por factores ambientales."
 
 
 def validar_cantidad_entera(valor: Any) -> int:
@@ -49,6 +59,7 @@ def calcular_items_contra_bd(
         detalle.append({
             "codigo": prod["codigo"],
             "nombre": prod["nombre"],
+            "categoria": prod["categoria"],
             "tamano": prod["tamano"],
             "cantidad": cantidad,
             "precio_unitario": float(prod["precio"]),
@@ -57,8 +68,181 @@ def calcular_items_contra_bd(
     return detalle, total
 
 
-def crear_herramientas_pedidos(bd: BaseDatosFogata) -> list[Any]:
-    """Crea las herramientas deterministas sobre SQLite para el menú y los pedidos."""
+def _contar_unidades_preparacion(
+    items: list[dict[str, Any]],
+    catalogo_por_codigo: dict[str, dict[str, Any]],
+) -> tuple[int, int, int]:
+    """Devuelve (medianas, grandes, complementos). Bebidas suman +0."""
+    medianas = 0
+    grandes = 0
+    complementos = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        codigo = str(item.get("codigo", "")).strip().upper()
+        cantidad_raw = item.get("cantidad", 0)
+        try:
+            cantidad = int(cantidad_raw)
+        except (TypeError, ValueError):
+            continue
+        if cantidad <= 0:
+            continue
+
+        prod = catalogo_por_codigo.get(codigo)
+        categoria = str(prod["categoria"] if prod else item.get("categoria", "")).strip().lower()
+        tamano = str(prod["tamano"] if prod else item.get("tamano", "")).strip().lower()
+
+        if categoria == "bebida" or codigo.startswith("BEB-"):
+            continue
+        if categoria == "complemento" or codigo.startswith("COM-"):
+            complementos += cantidad
+        elif categoria == "pizza" or codigo.startswith("PIZ-"):
+            if "grande" in tamano or codigo.endswith("-G"):
+                grandes += cantidad
+            else:
+                medianas += cantidad
+    return medianas, grandes, complementos
+
+
+def _evaluar_extra_clima(
+    clima: dict[str, Any],
+    *,
+    extra_lluvia: int,
+    extra_tormenta: int,
+    extra_frio_viento: int,
+    umbral_frio_c: float,
+    umbral_viento_kmh: float,
+) -> tuple[int, str]:
+    code = int(clima.get("weather_code", 0) or 0)
+    precip = float(clima.get("precipitacion_mm", 0.0) or 0.0)
+    viento = float(clima.get("viento_kmh", 0.0) or 0.0)
+    temp_raw = clima.get("temperatura_c")
+    temp = float(temp_raw) if temp_raw is not None else None
+
+    candidatos: list[tuple[int, str]] = []
+    if code in CODIGOS_TORMENTA:
+        candidatos.append((extra_tormenta, "tormenta"))
+    if code in CODIGOS_LLUVIA or precip > 0.2:
+        candidatos.append((extra_lluvia, "lluvia"))
+    if temp is not None and temp <= umbral_frio_c:
+        candidatos.append((extra_frio_viento, "baja temperatura"))
+    if viento >= umbral_viento_kmh:
+        candidatos.append((extra_frio_viento, "viento fuerte"))
+
+    if not candidatos:
+        return 0, ""
+    return max(candidatos, key=lambda par: par[0])
+
+
+def estimar_tiempo_pedido(
+    bd: BaseDatosFogata,
+    items: list[dict[str, Any]],
+    tipo_entrega: str = "domicilio",
+    *,
+    modo_red: str = "offline",
+    politica_ajustable: dict[str, Any] | None = None,
+    consultar_clima_fn: Callable[[], dict[str, Any]] | None = None,
+    excluir_pedido_id: int | None = None,
+) -> dict[str, Any]:
+    """Calcula determinísticamente el tiempo estimado de un pedido usando la cola real de cocina y reglas de clima."""
+    modo = str(tipo_entrega or "domicilio").strip().lower()
+    if modo not in {"domicilio", "sucursal"}:
+        return {"ok": False, "error": "El tipo de entrega debe ser 'domicilio' o 'sucursal'."}
+
+    try:
+        detalle, _ = calcular_items_contra_bd(bd, items)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    cfg = politica_ajustable or {}
+    capacidad_horno = max(1, int(cfg.get("capacidad_horno", 2)))
+    base_prep = int(cfg.get("tiempo_base_prep_min", 20))
+    min_mediana = int(cfg.get("min_pizza_mediana", 5))
+    min_grande = int(cfg.get("min_pizza_grande", 7))
+    min_complemento = int(cfg.get("min_complemento", 2))
+    traslado_base = int(cfg.get("traslado_base_min", 15))
+    extra_lluvia = int(cfg.get("clima_extra_lluvia_min", 15))
+    extra_tormenta = int(cfg.get("clima_extra_tormenta_min", 20))
+    extra_frio_viento = int(cfg.get("clima_extra_frio_viento_min", 10))
+    umbral_frio_c = float(cfg.get("umbral_frio_c", 10))
+    umbral_viento_kmh = float(cfg.get("umbral_viento_kmh", 35))
+
+    catalogo = {p["codigo"].upper(): p for p in bd.listar_productos()}
+    m_act, g_act, c_act = _contar_unidades_preparacion(detalle, catalogo)
+    prep_actual = base_prep + (min_mediana * m_act) + (min_grande * g_act) + (min_complemento * c_act)
+
+    pedidos_activos = bd.listar_pedidos_activos_cocina(excluir_pedido_id=excluir_pedido_id)
+    carga_cola = 0
+    for ped in pedidos_activos:
+        m_i, g_i, c_i = _contar_unidades_preparacion(ped.get("items") or [], catalogo)
+        carga_cola += 8 + (min_mediana * m_i) + (min_grande * g_i) + (min_complemento * c_i)
+
+    espera_cola = math.ceil(carga_cola / capacidad_horno) if pedidos_activos else 0
+    traslado = traslado_base if modo == "domicilio" else 0
+
+    modo_red_norm = str(modo_red or "offline").strip().lower()
+    clima_extra = 0
+    mencionar_clima = False
+    motivo_clima = ""
+    aviso_clima = ""
+    nota_ambiental = ""
+
+    if modo_red_norm == "online":
+        if modo == "domicilio" and consultar_clima_fn is not None:
+            clima = consultar_clima_fn()
+            if isinstance(clima, dict) and clima.get("ok"):
+                clima_extra, motivo_clima = _evaluar_extra_clima(
+                    clima,
+                    extra_lluvia=extra_lluvia,
+                    extra_tormenta=extra_tormenta,
+                    extra_frio_viento=extra_frio_viento,
+                    umbral_frio_c=umbral_frio_c,
+                    umbral_viento_kmh=umbral_viento_kmh,
+                )
+                if clima_extra > 0:
+                    mencionar_clima = True
+                    aviso_clima = f"Puede tardar unos {clima_extra} minutos adicionales por {motivo_clima}."
+            else:
+                nota_ambiental = NOTA_AMBIENTAL_OFFLINE
+    else:
+        nota_ambiental = NOTA_AMBIENTAL_OFFLINE
+
+    tiempo_total = prep_actual + espera_cola + traslado + clima_extra
+    partes_msg = [f"Tiempo estimado: {tiempo_total} minutos."]
+    if aviso_clima:
+        partes_msg.append(aviso_clima)
+    elif nota_ambiental:
+        partes_msg.append(nota_ambiental)
+
+    return {
+        "ok": True,
+        "modo_red": modo_red_norm,
+        "tipo_entrega": modo,
+        "prep_actual_min": prep_actual,
+        "espera_cola_min": espera_cola,
+        "pedidos_en_cola": len(pedidos_activos),
+        "traslado_min": traslado,
+        "clima_extra_min": clima_extra,
+        "tiempo_total_min": tiempo_total,
+        "mencionar_clima": mencionar_clima,
+        "motivo_clima": motivo_clima,
+        "aviso_clima": aviso_clima,
+        "nota_ambiental": nota_ambiental,
+        "mensaje": " ".join(partes_msg),
+    }
+
+
+def crear_herramientas_pedidos(
+    bd: BaseDatosFogata,
+    *,
+    obtener_modo_red: Callable[[], str] | None = None,
+    politica_ajustable: dict[str, Any] | None = None,
+    consultar_clima_fn: Callable[[], dict[str, Any]] | None = None,
+) -> list[Any]:
+    """Crea las herramientas deterministas sobre SQLite para el menú, tiempos y pedidos."""
+
+    def _modo_red_actual() -> str:
+        return obtener_modo_red() if obtener_modo_red else "offline"
 
     @tool
     def consultar_menu(categoria: str = "") -> dict[str, Any]:
@@ -80,6 +264,25 @@ def crear_herramientas_pedidos(bd: BaseDatosFogata) -> list[Any]:
             return {"ok": True, "detalle": detalle, "total": total, "moneda": "MXN"}
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+
+    @tool
+    def estimar_tiempo_entrega(
+        items: list[dict[str, Any]],
+        tipo_entrega: str = "domicilio",
+    ) -> dict[str, Any]:
+        """Calcula el tiempo estimado de entrega o recolección considerando la cola real de cocina y las reglas de clima.
+        Args:
+            items: Lista de objetos con 'codigo' y 'cantidad'.
+            tipo_entrega: 'domicilio' o 'sucursal'.
+        """
+        return estimar_tiempo_pedido(
+            bd,
+            items,
+            tipo_entrega=tipo_entrega,
+            modo_red=_modo_red_actual(),
+            politica_ajustable=politica_ajustable,
+            consultar_clima_fn=consultar_clima_fn,
+        )
 
     @tool
     def registrar_pedido_pendiente(
@@ -141,13 +344,23 @@ def crear_herramientas_pedidos(bd: BaseDatosFogata) -> list[Any]:
             total=total,
             notas=notas_limpias,
         )
+        estimacion = estimar_tiempo_pedido(
+            bd,
+            items,
+            tipo_entrega=modo,
+            modo_red=_modo_red_actual(),
+            politica_ajustable=politica_ajustable,
+            consultar_clima_fn=consultar_clima_fn,
+            excluir_pedido_id=int(pedido["id"]),
+        )
         return {
             "ok": True,
             "pedido_id": pedido["id"],
             "estado": pedido["estado"],
             "total": pedido["total"],
             "detalle": pedido["items"],
-            "mensaje": f"Pedido #{pedido['id']} registrado como PENDIENTE de aprobación.",
+            "estimacion_tiempo": estimacion,
+            "mensaje": f"Pedido #{pedido['id']} registrado como PENDIENTE de aprobación. {estimacion.get('mensaje', '')}".strip(),
         }
 
     @tool
@@ -174,6 +387,7 @@ def crear_herramientas_pedidos(bd: BaseDatosFogata) -> list[Any]:
     return [
         consultar_menu,
         calcular_total_pedido,
+        estimar_tiempo_entrega,
         registrar_pedido_pendiente,
         consultar_mis_pedidos,
     ]

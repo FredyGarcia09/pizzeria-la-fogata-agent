@@ -16,6 +16,7 @@
     TURNO_ATENDIDO: "Turno atendido",
     PEDIDO_APROBADO: "Pedido aprobado",
     PEDIDO_RECHAZADO: "Pedido rechazado",
+    PEDIDO_ESTADO_ACTUALIZADO: "Estado de pedido actualizado",
   };
 
   let hiloActual = `conv-${Date.now()}`;
@@ -187,11 +188,48 @@
     const mapa = {
       PENDIENTE: "warning",
       CONFIRMADO: "success",
+      EN_PREPARACION: "info",
+      EN_REPARTO: "primary",
+      ENTREGADO: "dark",
       RECHAZADO: "danger",
       CANCELADO: "secondary",
     };
     const cls = mapa[estado] || "secondary";
     return `<span class="badge text-bg-${cls}">${escapeHtml(estado)}</span>`;
+  }
+
+  function botonesTransicion(pedido) {
+    const id = pedido.id;
+    const est = pedido.estado;
+    const botones = [`<button class="btn btn-sm btn-outline-primary ver-pedido" data-id="${id}">Ver</button>`];
+    if (est === "CONFIRMADO") {
+      botones.push(`<button class="btn btn-sm btn-outline-info avanzar-pedido" data-id="${id}" data-estado="EN_PREPARACION">En preparación</button>`);
+    } else if (est === "EN_PREPARACION") {
+      if (pedido.tipo_entrega === "domicilio") {
+        botones.push(`<button class="btn btn-sm btn-outline-primary avanzar-pedido" data-id="${id}" data-estado="EN_REPARTO">En reparto</button>`);
+      }
+      botones.push(`<button class="btn btn-sm btn-outline-success avanzar-pedido" data-id="${id}" data-estado="ENTREGADO">Entregado</button>`);
+    } else if (est === "EN_REPARTO") {
+      botones.push(`<button class="btn btn-sm btn-outline-success avanzar-pedido" data-id="${id}" data-estado="ENTREGADO">Entregado</button>`);
+    }
+    return `<div class="d-flex flex-wrap gap-1">${botones.join("")}</div>`;
+  }
+
+  async function cambiarEstadoPedido(id, estado, motivo = "") {
+    const res = await fetch(`/api/pedidos/${id}/estado`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ estado, motivo }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      mostrarToast(data.detail || "No se pudo actualizar el estado.", "danger");
+      return false;
+    }
+    mostrarToast(`Pedido #${id} actualizado a ${estado}.`, "success");
+    await cargarPedidos();
+    await cargarAuditoria();
+    return true;
   }
 
   async function cargarPedidos() {
@@ -215,7 +253,7 @@
       `$${Number(p.total).toFixed(2)}`,
       badgeEstado(p.estado),
       escapeHtml((p.creado_en || "").replace("T", " ")),
-      `<button class="btn btn-sm btn-outline-primary ver-pedido" data-id="${p.id}">Ver</button>`,
+      botonesTransicion(p),
     ]);
 
     if (!tablaPedidos) {
@@ -244,9 +282,14 @@
   }
 
   document.getElementById("tabla-pedidos").addEventListener("click", (e) => {
-    const btn = e.target.closest(".ver-pedido");
-    if (btn) {
-      abrirModalPedido(Number(btn.dataset.id));
+    const btnVer = e.target.closest(".ver-pedido");
+    if (btnVer) {
+      abrirModalPedido(Number(btnVer.dataset.id));
+      return;
+    }
+    const btnAv = e.target.closest(".avanzar-pedido");
+    if (btnAv) {
+      cambiarEstadoPedido(Number(btnAv.dataset.id), btnAv.dataset.estado);
     }
   });
 
@@ -262,12 +305,33 @@
       .map((i) => `<li>${i.cantidad}x ${escapeHtml(i.nombre)} — $${Number(i.subtotal).toFixed(2)}</li>`)
       .join("");
 
+    const accionesEstadoHtml = [];
+    if (pedido.estado === "CONFIRMADO") {
+      accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-info modal-avanzar-pedido" data-id="${pedido.id}" data-estado="EN_PREPARACION">Pasar a preparación</button>`);
+    } else if (pedido.estado === "EN_PREPARACION") {
+      if (pedido.tipo_entrega === "domicilio") {
+        accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-primary modal-avanzar-pedido" data-id="${pedido.id}" data-estado="EN_REPARTO">Pasar a reparto</button>`);
+      }
+      accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-success modal-avanzar-pedido" data-id="${pedido.id}" data-estado="ENTREGADO">Marcar entregado</button>`);
+    } else if (pedido.estado === "EN_REPARTO") {
+      accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-success modal-avanzar-pedido" data-id="${pedido.id}" data-estado="ENTREGADO">Marcar entregado</button>`);
+    }
+
     document.getElementById("modal-pedido-cuerpo").innerHTML = `
       <p><strong>Estado:</strong> ${badgeEstado(pedido.estado)}</p>
       <p><strong>Entrega:</strong> ${escapeHtml(pedido.tipo_entrega)} (${escapeHtml(pedido.direccion)})</p>
       <p><strong>Notas:</strong> ${escapeHtml(pedido.notas || "Sin notas")}</p>
       <ul>${listaItems}</ul>
-      <h5 class="text-end">Total: $${Number(pedido.total).toFixed(2)} MXN</h5>`;
+      <h5 class="text-end">Total: $${Number(pedido.total).toFixed(2)} MXN</h5>
+      ${accionesEstadoHtml.length ? `<div class="d-flex flex-wrap gap-2 mt-3">${accionesEstadoHtml.join("")}</div>` : ""}`;
+
+    document.querySelectorAll(".modal-avanzar-pedido").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const motivo = document.getElementById("input-motivo-decision").value.trim();
+        const ok = await cambiarEstadoPedido(Number(btn.dataset.id), btn.dataset.estado, motivo);
+        if (ok) modalPedido.hide();
+      });
+    });
 
     const esPendiente = pedido.estado === "PENDIENTE";
     document.getElementById("btn-modal-aprobar").disabled = !esPendiente;

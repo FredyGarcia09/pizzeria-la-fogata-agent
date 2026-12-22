@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 
 class EmbedderProtocol(Protocol):
@@ -52,11 +52,34 @@ class IndiceConocimiento:
         conocimiento_dir: Path | str,
         indice_path: Path | str,
         embedder: EmbedderProtocol | None = None,
+        permitir_embeddings_remotos: Callable[[], bool] | bool = True,
+        guardia_red: Any | None = None,
     ) -> None:
         self.conocimiento_dir = Path(conocimiento_dir)
         self.indice_path = Path(indice_path)
         self.embedder = embedder
+        self._permitir_embeddings_remotos = permitir_embeddings_remotos
+        self.guardia_red = guardia_red
         self._chunks: list[dict[str, Any]] = []
+
+    def _puede_usar_embeddings_remotos(self) -> bool:
+        if self.embedder is None:
+            return False
+        permitido = (
+            self._permitir_embeddings_remotos()
+            if callable(self._permitir_embeddings_remotos)
+            else bool(self._permitir_embeddings_remotos)
+        )
+        if not permitido:
+            return False
+        if self.guardia_red is not None:
+            verif = self.guardia_red.verificar_url(
+                "https://generativelanguage.googleapis.com",
+                servicio="gemini_embeddings",
+                herramienta="consultar_politicas_faq",
+            )
+            return bool(verif.get("permitido"))
+        return True
 
     def _leer_documentos(self) -> tuple[str, list[dict[str, str]]]:
         archivos = sorted(self.conocimiento_dir.glob("*.txt"))
@@ -84,9 +107,9 @@ class IndiceConocimiento:
                 pass
 
         chunks_finales: list[dict[str, Any]] = [dict(c) for c in chunks_base]
-        if self.embedder is not None and chunks_finales:
+        if self._puede_usar_embeddings_remotos() and chunks_finales:
             try:
-                vectores = self.embedder.embed_documents([c["texto"] for c in chunks_finales])
+                vectores = self.embedder.embed_documents([c["texto"] for c in chunks_finales])  # type: ignore[union-attr]
                 for c, vec in zip(chunks_finales, vectores):
                     c["vector"] = list(vec)
             except Exception:
@@ -106,9 +129,9 @@ class IndiceConocimiento:
         if not self._chunks:
             return []
 
-        if self.embedder is not None and all("vector" in c for c in self._chunks):
+        if self._puede_usar_embeddings_remotos() and all("vector" in c for c in self._chunks):
             try:
-                q_vec = self.embedder.embed_query(consulta)
+                q_vec = self.embedder.embed_query(consulta)  # type: ignore[union-attr]
                 puntuados = [
                     {
                         "fuente": c["fuente"],

@@ -27,7 +27,10 @@ from src.grafo.prompts import SISTEMA_LA_FOGATA
 from src.guardrails.estado_gobernanza import BitacoraAuditoria, GestorGobernanza
 from src.guardrails.filtros import detectar_inyeccion, enmascarar_pii
 from src.guardrails.nodo_herramientas import GuardedToolNode
-from src.herramientas.clima_mcp import crear_herramienta_clima
+from src.herramientas.clima_mcp import (
+    consultar_clima_uriangato,
+    crear_herramienta_clima,
+)
 from src.herramientas.conocimiento import crear_herramienta_conocimiento
 from src.herramientas.pedidos import crear_herramientas_pedidos
 from src.herramientas.preferencias import (
@@ -254,11 +257,26 @@ class ServicioAgenteFogata:
                 conocimiento_dir=settings.conocimiento_dir,
                 indice_path=settings.indice_rag_path,
                 embedder=embedder,
+                permitir_embeddings_remotos=lambda: (
+                    self.gobernanza.obtener_estado()["modo_red"] == "online"
+                    and self.gobernanza.obtener_estado()["motor_inferencia"] == "gemini"
+                ),
+                guardia_red=self.guardia_red,
             )
             self.indice_rag.construir_o_cargar()
 
             self.tools = [
-                *crear_herramientas_pedidos(self.bd),
+                *crear_herramientas_pedidos(
+                    self.bd,
+                    obtener_modo_red=lambda: self.gobernanza.obtener_estado()["modo_red"],
+                    politica_ajustable=settings.politica_ajustable,
+                    consultar_clima_fn=lambda: consultar_clima_uriangato(
+                        settings,
+                        ciudad="Uriangato",
+                        pais="MX",
+                        guardia_red=self.guardia_red,
+                    ),
+                ),
                 crear_herramienta_conocimiento(self.indice_rag),
                 crear_herramienta_clima(settings, guardia_red=self.guardia_red),
                 *crear_herramientas_preferencias(self.store),
@@ -886,6 +904,24 @@ class ServicioAgenteFogata:
             "bloqueado_por_guardrail": bool(resultado.get("bloqueado_por_guardrail", False)),
             "latencia_ms": latencia_ms,
         }
+
+    def avanzar_estado_pedido(
+        self, pedido_id: int, nuevo_estado: str, motivo: str = ""
+    ) -> dict[str, Any]:
+        actualizado = self.bd.avanzar_estado_pedido(pedido_id, nuevo_estado, motivo)
+        ctx = self._contexto_auditoria()
+        self.bitacora.registrar(
+            evento="PEDIDO_ESTADO_ACTUALIZADO",
+            detalle=f"Pedido #{pedido_id} movido a {actualizado['estado']}. {motivo}".strip(),
+            thread_id=actualizado.get("thread_id", "-"),
+            estado_guardrails=ctx["guardrails_activos"],
+            modo_red=ctx["modo_red"],
+            motor_inferencia=ctx["motor_inferencia"],
+            dispositivo=ctx["dispositivo"],
+            modelo=ctx["modelo"],
+            accion_red="local",
+        )
+        return {"ok": True, "pedido_id": pedido_id, "estado": actualizado["estado"], "pedido": actualizado}
 
     def reanudar_aprobacion(
         self, pedido_id: int, aprobado: bool, motivo: str = ""

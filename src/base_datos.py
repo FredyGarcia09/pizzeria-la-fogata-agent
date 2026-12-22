@@ -5,6 +5,22 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
+ESTADOS_PEDIDO = (
+    "PENDIENTE",
+    "CONFIRMADO",
+    "EN_PREPARACION",
+    "EN_REPARTO",
+    "ENTREGADO",
+    "RECHAZADO",
+    "CANCELADO",
+)
+ESTADOS_ACTIVOS_COCINA = ("PENDIENTE", "CONFIRMADO", "EN_PREPARACION")
+TRANSICIONES_ESTADO: dict[str, set[str]] = {
+    "CONFIRMADO": {"EN_PREPARACION"},
+    "EN_PREPARACION": {"EN_REPARTO", "ENTREGADO"},
+    "EN_REPARTO": {"ENTREGADO"},
+}
+
 CATALOGO_INICIAL = [
     ("PIZ-MAR-M", "Pizza Margarita Mediana", "pizza", "Mediana (30 cm)", 165.0, "Salsa de tomate artesanal, mozzarella fresco y albahaca."),
     ("PIZ-MAR-G", "Pizza Margarita Grande", "pizza", "Grande (38 cm)", 225.0, "Salsa de tomate artesanal, mozzarella fresco y albahaca."),
@@ -194,6 +210,20 @@ class BaseDatosFogata:
             cur = conn.execute("DELETE FROM pedidos WHERE id = ?", (pedido_id,))
             return int(cur.rowcount) > 0
 
+    def listar_pedidos_activos_cocina(
+        self, excluir_pedido_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        placeholders = ",".join("?" for _ in ESTADOS_ACTIVOS_COCINA)
+        params: list[Any] = [*ESTADOS_ACTIVOS_COCINA]
+        sql = f"SELECT * FROM pedidos WHERE upper(estado) IN ({placeholders})"
+        if excluir_pedido_id is not None:
+            sql += " AND id != ?"
+            params.append(int(excluir_pedido_id))
+        sql += " ORDER BY id ASC"
+        with self._conexion() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_a_pedido(r) for r in rows]
+
     def actualizar_estado_pedido(
         self, pedido_id: int, nuevo_estado: str, motivo: str = ""
     ) -> dict[str, Any] | None:
@@ -204,6 +234,24 @@ class BaseDatosFogata:
                 (nuevo_estado.upper(), motivo.strip(), ahora, pedido_id),
             )
         return self.obtener_pedido(pedido_id)
+
+    def avanzar_estado_pedido(
+        self, pedido_id: int, nuevo_estado: str, motivo: str = ""
+    ) -> dict[str, Any]:
+        pedido = self.obtener_pedido(pedido_id)
+        if not pedido:
+            raise ValueError(f"Pedido #{pedido_id} no encontrado.")
+        actual = str(pedido["estado"]).upper()
+        destino = str(nuevo_estado or "").strip().upper()
+        permitidos = TRANSICIONES_ESTADO.get(actual, set())
+        if destino not in permitidos:
+            permitidos_txt = ", ".join(sorted(permitidos)) or "ninguna"
+            raise ValueError(
+                f"Transición no permitida de {actual} a {destino} (permitidas: {permitidos_txt})."
+            )
+        actualizado = self.actualizar_estado_pedido(pedido_id, destino, motivo or pedido.get("motivo_revision", ""))
+        assert actualizado is not None
+        return actualizado
 
     def cancelar_pendientes_emergencia(self, motivo: str = "Detenido por control operativo") -> int:
         ahora = _ahora_iso()

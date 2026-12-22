@@ -12,6 +12,7 @@ from src.herramientas.slack import NotificadorSlack
 HERRAMIENTAS_PERMITIDAS = {
     "consultar_menu",
     "calcular_total_pedido",
+    "estimar_tiempo_entrega",
     "registrar_pedido_pendiente",
     "consultar_mis_pedidos",
     "consultar_politicas_faq",

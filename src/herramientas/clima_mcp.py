@@ -267,6 +267,7 @@ async def _consultar_en_endpoint(
         "longitud": lon,
         "temperatura_c": temp,
         "precipitacion_mm": precip,
+        "viento_kmh": viento,
         "weather_code": code,
         "minutos_estimados": minutos,
         "condicion": condicion,
