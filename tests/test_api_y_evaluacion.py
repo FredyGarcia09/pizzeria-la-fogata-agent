@@ -363,8 +363,8 @@ def test_visibilidad_herramientas_en_chat_y_historial_y_fixes_js(settings_prueba
         r_root = client.get("/")
         assert r_root.status_code == 200
         assert r_root.headers.get("cache-control") == "no-cache"
-        assert "/static/app.js?v=u5-4" in r_root.text
-        assert "/static/styles.css?v=u5-4" in r_root.text
+        assert "/static/app.js?v=2.4" in r_root.text
+        assert "/static/styles.css?v=2.4" in r_root.text
 
 
 def test_dataset_csv_incluye_adversarios_sutiles():

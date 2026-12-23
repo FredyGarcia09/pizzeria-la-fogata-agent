@@ -28,7 +28,7 @@ def calcular_estimacion_entrega(
     temperature_c: float | None = None,
     politica_ajustable: dict[str, Any] | None = None,
 ) -> tuple[int, str]:
-    """Calcula el ajuste climático U5 (+0/+10/+15/+20 min) tomando el mayor factor adverso."""
+    """Calcula el ajuste climático (+0/+10/+15/+20 min) tomando el mayor factor adverso."""
     cfg = politica_ajustable or {}
     extra_tormenta = int(cfg.get("clima_extra_tormenta_min", 20))
     extra_lluvia = int(cfg.get("clima_extra_lluvia_min", 15))
@@ -404,7 +404,7 @@ def crear_herramienta_clima(
     @tool
     def consultar_clima_entrega(ciudad: str = "Uriangato") -> dict[str, Any]:
         """Consulta el clima actual en Uriangato mediante el servicio meteorológico remoto
-        para obtener el ajuste climático U5 (+0, +10, +15 o +20 min) en modo en línea;
+        para obtener el ajuste climático (+0, +10, +15 o +20 min) en modo en línea;
         el tiempo total se calcula con estimar_tiempo_entrega.
         Args:
             ciudad: Ciudad de entrega (por defecto 'Uriangato').

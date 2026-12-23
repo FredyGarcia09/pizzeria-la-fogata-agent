@@ -36,7 +36,7 @@ class Settings:
     langsmith_endpoint: str = "https://api.smith.langchain.com"
     langsmith_tracing: bool = False
     langsmith_api_key: str = ""
-    langsmith_project: str = "la-fogata-unidad5"
+    langsmith_project: str = "la-fogata"
     guardrails_activos: bool = True
     max_pasos_grafo: int = 8
     host: str = "127.0.0.1"
@@ -193,8 +193,8 @@ def cargar_settings(
         ),
         langsmith_tracing=_a_bool(os.getenv("LANGSMITH_TRACING"), False),
         langsmith_api_key=os.getenv("LANGSMITH_API_KEY", "").strip(),
-        langsmith_project=os.getenv("LANGSMITH_PROJECT", "la-fogata-unidad5").strip()
-        or "la-fogata-unidad5",
+        langsmith_project=os.getenv("LANGSMITH_PROJECT", "la-fogata").strip()
+        or "la-fogata",
         guardrails_activos=_a_bool(os.getenv("GUARDRAILS_ACTIVOS"), True),
         max_pasos_grafo=max(2, int(os.getenv("MAX_PASOS_GRAFO", "8") or 8)),
         host=host,

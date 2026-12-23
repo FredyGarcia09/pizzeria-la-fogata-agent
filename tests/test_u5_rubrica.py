@@ -43,8 +43,8 @@ def test_rubrica_u5_comportamiento_motor_local_y_aprobacion(settings_prueba, mon
     try:
         r = servicio.procesar_mensaje(
             "Quiero una pizza pepperoni grande para recoger en sucursal a nombre de María Pérez",
-            thread_id="hilo-u5-beh",
-            cliente_id="cli-u5",
+            thread_id="hilo-local-beh",
+            cliente_id="cli-local",
         )
         assert r["ok"] is True
         assert r["esperando_aprobacion"] is True

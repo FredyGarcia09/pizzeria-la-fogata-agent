@@ -1,4 +1,4 @@
-# Soberanía, Gobernanza y Decisión de Liberación — Pizzería La Fogata (Unidad 5)
+# Soberanía, Gobernanza y Decisión de Liberación — Pizzería La Fogata
 
 ## 1. Mapa de flujo de datos por modo de operación
 
@@ -42,11 +42,11 @@
 
 ## 3. Decisión de liberación basada en evidencia
 
-**Decisión actual: `LIBERACIÓN APROBADA PARA DEMO / ENTORNO LOCAL CONTROLADO`** — **únicamente falta la prueba de instalación en carpeta limpia tras el merge a `main`**, además de lo pendiente para producción real (como login/RBAC). No es apta para exposición pública ni producción multiusuario sin autenticación.
+**Decisión actual: `LIBERACIÓN APROBADA PARA DEMO / ENTORNO LOCAL CONTROLADO`** — todas las verificaciones locales, en línea e instalación desde cero en carpeta limpia desde `README.md` quedaron completadas; para producción real multiusuario siguen pendientes los controles de la sección 6 (como login/RBAC). No es apta para exposición pública ni producción multiusuario sin autenticación.
 
 | Evidencia | Resultado real verificado |
 | --- | --- |
-| Estado de liberación | **`LIBERACIÓN APROBADA PARA DEMO / ENTORNO LOCAL CONTROLADO`** (solo falta instalación en carpeta limpia tras merge a `main`) |
+| Estado de liberación | **`LIBERACIÓN APROBADA PARA DEMO / ENTORNO LOCAL CONTROLADO`** (verificaciones locales, en línea e instalación limpia completadas) |
 | `netstat -ano` en vivo | Escucha exclusiva en `127.0.0.1:8000` (sin puertos extra) |
 | `politica.yaml` / `politica.lock` | `OK` (hash SHA-256 validado al arrancar; manipulación detectada en test) |
 | `scripts/verificar_paquete.py` | `Estado general: OK`, `0` archivos prohibidos rastreados por Git |
@@ -59,8 +59,8 @@
 | `datos/auditoria.jsonl` en vivo | **Verificado sin PII** (enmascarado activo; timestamps registrados en UTC `+00:00`) |
 | Prueba de mitigación antes/después | **Antes (`online` + allowlist):** Slack envía vía webhook y `gemini` se permite en `online`. **Después (`offline`):** `guardia_red.py` bloquea MCP/Slack/LangSmith (`bloqueado_offline`, a nivel de aplicación), fuerza `motor_inferencia="local"`, apaga `LANGSMITH_TRACING`, y rechaza `offline + gemini` con HTTP `409 Conflict`. |
 | Assets web sin internet | `0` referencias `https://cdn.` en `index.html` y `app.js`; 13 archivos servidos localmente desde `/static/vendor/` |
-| Suite automatizada `pytest -v` | **`112 passed`** en offline con mocks (4 categorías U5 + regresión U4) |
-| Instalación en carpeta limpia desde `README.md` | **`PENDIENTE`** (tras el merge a `main`) |
+| Suite automatizada `pytest -v` | **`112 passed`** en offline con mocks (comportamiento, localidad, hardware/runtime, reproducibilidad y regresión) |
+| Instalación en carpeta limpia desde `README.md` | **Verificada** (clonado desde cero, `.venv`, dependencias y arranque guiado por `README.md`; `docs/evidencias/15_instalacion_carpeta_limpia.png`) |
 
 ## 4. Dos aprendizajes clave
 
@@ -73,7 +73,6 @@
 
 ## 6. Qué falta para producción real
 
-- **Instalación en carpeta limpia tras merge a `main`**: pendiente validar clonado desde cero, creación de `.venv`, `requirements.txt` y arranque guiado únicamente por `README.md`.
 - **Autenticación y autorización (login + RBAC)**: actualmente **no existe login**; cualquiera con acceso local a `http://127.0.0.1:8000` puede abrir las pestañas **Pedidos y aprobaciones** y **Control y auditoría** y cambiar switches o aprobar pedidos. Para producción real se requiere login con sesiones seguras y roles separados (`cliente` vs `operador` vs `administrador`).
 - **HTTPS / TLS y proxy inverso** con encabezados de seguridad (`CSP`, `HSTS`, CSRF) si se expusiera fuera de `127.0.0.1`.
 - **Respaldos cifrados** y retención controlada para `datos/la_fogata.db`, `checkpoints.db`, `store.db` y `auditoria.jsonl`.

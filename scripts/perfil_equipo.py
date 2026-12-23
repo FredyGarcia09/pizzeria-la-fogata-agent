@@ -134,7 +134,7 @@ def main() -> None:
         print(json.dumps(perfil, ensure_ascii=False, indent=2))
         return
 
-    print("=== Perfil de equipo — Pizzería La Fogata (U5) ===")
+    print("=== Perfil de equipo — Pizzería La Fogata ===")
     print(f"Sistema:        {perfil['sistema']}")
     print(f"Python:         {perfil['python']}")
     print(f"CPU:            {perfil['cpu']} ({perfil['nucleos_fisicos']} físicos / {perfil['nucleos_logicos']} lógicos)")

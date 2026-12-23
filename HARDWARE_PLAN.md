@@ -1,4 +1,4 @@
-# Plan de Hardware y Cuantización — Pizzería La Fogata (Unidad 5)
+# Plan de Hardware y Cuantización — Pizzería La Fogata
 
 ## 1. Perfil real del equipo de prueba
 

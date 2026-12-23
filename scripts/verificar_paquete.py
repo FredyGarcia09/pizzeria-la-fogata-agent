@@ -113,7 +113,7 @@ def main() -> None:
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
-        print("=== Verificación de paquete — Pizzería La Fogata (U5) ===")
+        print("=== Verificación de paquete — Pizzería La Fogata ===")
         print(f"Política / politica.lock: {'OK' if res['politica_valida'] else 'ERROR'}")
         print(f"Archivos prohibidos en Git: {len(res['archivos_prohibidos_git'])}")
         print("\nSHA-256 de archivos clave:")
