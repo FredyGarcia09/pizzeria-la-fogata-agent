@@ -189,3 +189,33 @@ def test_limites_maximos_en_registrar_pedido_pendiente(bd_prueba):
         "notas": "N" * 301,
     })
     assert err_notas["ok"] is False
+
+
+def test_error_codigo_invalido_o_faltante_incluye_guia_y_opciones(bd_prueba):
+    tools = {t.name: t for t in crear_herramientas_pedidos(bd_prueba)}
+    for nombre, args in (
+        ("calcular_total_pedido", {"items": [{"codigo": "pepperoni grande", "cantidad": 1}]}),
+        ("estimar_tiempo_entrega", {"items": [{"codigo": "pepperoni grande", "cantidad": 1}], "tipo_entrega": "domicilio"}),
+        (
+            "registrar_pedido_pendiente",
+            {
+                "cliente_nombre": "Ana López",
+                "tipo_entrega": "domicilio",
+                "direccion": "Calle Hidalgo 120, Centro",
+                "items": [{"codigo": "pepperoni grande", "cantidad": 1}],
+            },
+        ),
+        ("estimar_tiempo_entrega", {"items": [{"codigo": "", "cantidad": 1}], "tipo_entrega": "domicilio"}),
+    ):
+        res = tools[nombre].invoke(args)
+        assert res["ok"] is False
+        assert "no pidas códigos al cliente" in res["guia"].lower()
+        codigos = {o["codigo"] for o in res["opciones_validas"]}
+        assert "PIZ-PEP-G" in codigos
+        assert all({"codigo", "nombre", "tamano"}.issubset(o.keys()) for o in res["opciones_validas"])
+
+    # Cantidad inválida sigue fallando sin listar opciones de código ni crear pedido
+    res_cant = tools["calcular_total_pedido"].invoke({"items": [{"codigo": "PIZ-PEP-G", "cantidad": 25}]})
+    assert res_cant["ok"] is False
+    assert "opciones_validas" not in res_cant
+    assert bd_prueba.listar_pedidos() == []

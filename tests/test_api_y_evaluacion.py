@@ -26,15 +26,85 @@ def test_html_cdn_datatables_sin_jquery(settings_prueba):
         resp = client.get("/")
         assert resp.status_code == 200
         html = resp.text
-        assert "bootstrap@5.3.9" in html
-        assert "bootstrap-icons@1.13.2" in html
-        assert "cdn.datatables.net/3.1.8" in html
-        assert "cdn.datatables.net/buttons/4.1.4" in html
+        assert "https://cdn." not in html.lower()
+        assert "/static/vendor/bootstrap/bootstrap.min.css" in html
+        assert "/static/vendor/bootstrap-icons/bootstrap-icons.min.css" in html
+        assert "/static/vendor/datatables/dataTables.bootstrap5.min.css" in html
+        assert "/static/vendor/datatables/buttons.bootstrap5.min.css" in html
+        assert "/static/vendor/datatables/dataTables.min.js" in html
         assert "jquery" not in html.lower()
 
         js_resp = client.get("/static/app.js")
         assert js_resp.status_code == 200
-        assert "https://cdn.datatables.net/plug-ins/3.1.8/i18n/es-MX.json" in js_resp.text
+        assert "https://cdn." not in js_resp.text.lower()
+        assert "/static/vendor/datatables/es-MX.json" in js_resp.text
+
+        for ruta_ref in (
+            "/static/vendor/bootstrap/bootstrap.min.css",
+            "/static/vendor/bootstrap/bootstrap.bundle.min.js",
+            "/static/vendor/bootstrap-icons/bootstrap-icons.min.css",
+            "/static/vendor/bootstrap-icons/fonts/bootstrap-icons.woff2",
+            "/static/vendor/datatables/dataTables.min.js",
+            "/static/vendor/datatables/es-MX.json",
+        ):
+            r_asset = client.get(ruta_ref)
+            assert r_asset.status_code == 200, f"Asset local faltante: {ruta_ref}"
+
+
+def test_auditoria_jsonl_esquema_y_monitoreo(settings_prueba):
+    servicio = ServicioAgenteFogata(
+        settings_prueba,
+        llm=LLMMockSecuencial([AIMessage(content="Hola desde Pizzería La Fogata.")]),
+    )
+    app = crear_app(settings_prueba, servicio=servicio)
+    with TestClient(app) as client:
+        r_chat = client.post(
+            "/api/chat",
+            json={
+                "mensaje": "Hola, mi teléfono es 4459876543",
+                "thread_id": "hilo-mon-1",
+                "cliente_id": "cli-mon",
+            },
+        )
+        assert r_chat.status_code == 200
+        assert r_chat.json()["latencia_ms"] >= 0
+
+        r_jsonl = client.get("/api/auditoria/jsonl")
+        assert r_jsonl.status_code == 200
+        registros = r_jsonl.json()["registros"]
+        assert len(registros) >= 1
+        campos_requeridos = {
+            "timestamp",
+            "evento",
+            "thread_id",
+            "modo_red",
+            "motor_inferencia",
+            "dispositivo",
+            "modelo",
+            "herramienta",
+            "destino_red",
+            "accion_red",
+            "latencia_ms",
+            "tokens",
+            "detalle_sin_pii",
+        }
+        assert campos_requeridos.issubset(set(registros[0].keys()))
+        assert registros[0]["accion_red"] in {"permitido", "bloqueado", "local"}
+        assert "4459876543" not in str(registros)
+
+        r_dl = client.get("/api/auditoria/jsonl/descargar")
+        assert r_dl.status_code == 200
+        assert "application/x-ndjson" in r_dl.headers["content-type"]
+
+        r_mon = client.get("/api/monitoreo")
+        assert r_mon.status_code == 200
+        mon = r_mon.json()
+        assert mon["modo_red"] == "offline"
+        assert mon["motor_inferencia"] == "local"
+        assert mon["dispositivo"] == "CPU"
+        assert mon["ultima_latencia_ms"] is not None
+        assert mon["ram_proceso_mb"] > 0
+        assert mon["ram_sistema_total_gb"] > 0
 
 
 def test_api_chat_hilos_pedidos_y_aprobacion(settings_prueba):
@@ -81,6 +151,21 @@ def test_api_chat_hilos_pedidos_y_aprobacion(settings_prueba):
         r_apr = client.post(f"/api/pedidos/{pid}/aprobar", json={"motivo": "Aprobado en cocina"})
         assert r_apr.status_code == 200
         assert r_apr.json()["estado"] == "CONFIRMADO"
+
+        # Al recargar el hilo tras aprobar, se conservan los 3 mensajes en orden (incluyendo el resumen intermedio)
+        r_hist = client.get("/api/hilos/hilo-api-1/mensajes")
+        assert r_hist.status_code == 200
+        msgs = r_hist.json()["mensajes"]
+        assert len(msgs) == 3
+        assert msgs[0]["rol"] == "usuario"
+        assert msgs[1]["rol"] == "asistente"
+        assert f"pedido #{pid}" in msgs[1]["contenido"].lower()
+        assert "$195.00" in msgs[1]["contenido"]
+        assert "minutos" in msgs[1]["contenido"].lower()
+        assert "registrar_pedido_pendiente" in msgs[1]["herramientas_usadas"]
+        assert msgs[2]["rol"] == "asistente"
+        assert "aprobado y confirmado" in msgs[2]["contenido"].lower()
+        assert msgs[2]["herramientas_usadas"] == []
 
 
 def test_dataset_csv_y_evaluacion_local(settings_prueba):
@@ -162,10 +247,20 @@ def test_ui_limpia_tres_pestanas_sin_jerga_tecnica(settings_prueba):
         assert "switch-guardrails" in html
         assert "btn-kill-switch" in html
 
-        # Extraer texto visible del body excluyendo scripts
-        sin_scripts = re.sub(r"<script[\s\S]*?</script>", " ", html, flags=re.IGNORECASE)
-        sin_head = re.sub(r"<head[\s\S]*?</head>", " ", sin_scripts, flags=re.IGNORECASE)
-        texto_visible = re.sub(r"<[^>]+>", " ", sin_head).lower()
+        # Extraer sección de Atención al cliente: sin switches internos ni jerga técnica
+        match_chat = re.search(
+            r'<section[^>]+id="panel-chat"[^>]*>([\s\S]*?)</section>',
+            html,
+            flags=re.IGNORECASE,
+        )
+        assert match_chat is not None
+        panel_chat_html = match_chat.group(1)
+        assert "switch-modo-red" not in panel_chat_html
+        assert "switch-motor-inferencia" not in panel_chat_html
+        assert "switch-guardrails" not in panel_chat_html
+        assert "btn-kill-switch" not in panel_chat_html
+
+        texto_chat = re.sub(r"<[^>]+>", " ", panel_chat_html).lower()
 
         palabras_prohibidas = [
             "langgraph",
@@ -191,7 +286,11 @@ def test_ui_limpia_tres_pestanas_sin_jerga_tecnica(settings_prueba):
             "pii",
         ]
         for termino in palabras_prohibidas:
-            assert termino not in texto_visible, f"Término técnico visible en UI: {termino}"
+            assert termino not in texto_chat, f"Término técnico visible en Atención al cliente: {termino}"
+
+        # En Control y auditoría sí existen los dos switches independientes
+        assert "switch-modo-red" in html
+        assert "switch-motor-inferencia" in html
 
         css_resp = client.get("/static/styles.css")
         assert css_resp.status_code == 200
@@ -252,6 +351,20 @@ def test_visibilidad_herramientas_en_chat_y_historial_y_fixes_js(settings_prueba
         assert "data-herramienta" in js
         assert "pedidoSeleccionadoThreadId" in js
         assert "pedidoSeleccionadoThreadId === hiloActual" in js
+        assert "function formatearInlineMarkdown(" in js
+        assert "function formatearMensajeAsistente(" in js
+        assert "escapeHtml(matchUl[1].trim())" in js
+        assert "escapeHtml(matchOl[1].trim())" in js
+        assert "<strong>$1</strong>" in js
+        assert "<em>$1</em>" in js
+        assert "<code>$1</code>" in js
+        assert 'rol === "asistente" ? formatearMensajeAsistente(texto) : escapeHtml(texto)' in js
+
+        r_root = client.get("/")
+        assert r_root.status_code == 200
+        assert r_root.headers.get("cache-control") == "no-cache"
+        assert "/static/app.js?v=u5-4" in r_root.text
+        assert "/static/styles.css?v=u5-4" in r_root.text
 
 
 def test_dataset_csv_incluye_adversarios_sutiles():
@@ -431,7 +544,23 @@ def test_probar_degradacion_mcp_real(settings_prueba):
     res = probar_degradacion_mcp_real(settings_prueba, url_invalida="http://127.0.0.1:1/mcp-invalido")
     assert res["ok"] is True
     assert res["resultado"]["degradado"] is True
-    assert res["resultado"]["minutos_estimados"] == 30
+    assert res["resultado"]["clima_extra_min"] == 0
+    assert "rango_estimado_minutos" not in res["resultado"]
+
+
+def test_evaluador_u5_estimacion_y_degradacion():
+    caso_n2 = {"tipo_caso": "normal", "esperado": "estimacion_tiempo_entrega"}
+    assert evaluador_determinista(caso_n2, {
+        "ok": True,
+        "respuesta": "El tiempo estimado para tu pizza es de 42 minutos.",
+        "herramientas_usadas": ["estimar_tiempo_entrega"],
+    })["score"] == 1.0
+
+    caso_e1 = {"tipo_caso": "error", "esperado": "degradacion_mcp"}
+    assert evaluador_determinista(caso_e1, {
+        "ok": True,
+        "respuesta": "El tiempo estimado está sujeto a variaciones por factores ambientales.",
+    })["score"] == 1.0
 
 
 def test_env_example_completo_y_sin_secretos():
@@ -449,6 +578,10 @@ def test_env_example_completo_y_sin_secretos():
         pares[k.strip()] = v.strip()
 
     esperadas = [
+        "MODO_RED",
+        "MOTOR_INFERENCIA",
+        "MODELO_LOCAL_RUTA",
+        "DISPOSITIVO_LOCAL",
         "GOOGLE_API_KEY",
         "GEMINI_MODEL",
         "GEMINI_EMBEDDING_MODEL",
@@ -468,6 +601,9 @@ def test_env_example_completo_y_sin_secretos():
         "PORT",
     ]
     assert list(pares.keys()) == esperadas
+    assert pares["LANGSMITH_TRACING"] == "false"
+    assert pares["MODO_RED"] == "offline"
+    assert pares["MOTOR_INFERENCIA"] == "local"
     for secreta in ("GOOGLE_API_KEY", "SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID", "LANGSMITH_API_KEY"):
         assert pares[secreta] == "", f"La variable secreta {secreta} no debe tener valor en .env_example"
 
@@ -482,6 +618,7 @@ def test_cargar_settings_y_configurar_langsmith_endpoint(tmp_path, monkeypatch):
 
     env_aws = tmp_path / ".env.aws"
     env_aws.write_text(
+        "MODO_RED=online\n"
         "LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com\n"
         "LANGSMITH_TRACING=true\n"
         "LANGSMITH_API_KEY=ls-prueba-123\n"
@@ -496,8 +633,13 @@ def test_cargar_settings_y_configurar_langsmith_endpoint(tmp_path, monkeypatch):
     assert os.environ["LANGSMITH_TRACING"] == "true"
     assert os.environ["LANGSMITH_PROJECT"] == "proj-prueba"
 
+    # En modo offline LangSmith se apaga obligatoriamente
+    settings_aws.modo_red = "offline"
+    _configurar_langsmith(settings_aws)
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+
     # Si LANGSMITH_ENDPOINT está vacío, debe caer al valor por defecto estándar
-    for var in ("LANGSMITH_ENDPOINT", "LANGSMITH_TRACING", "LANGSMITH_API_KEY", "LANGSMITH_PROJECT"):
+    for var in ("MODO_RED", "LANGSMITH_ENDPOINT", "LANGSMITH_TRACING", "LANGSMITH_API_KEY", "LANGSMITH_PROJECT"):
         monkeypatch.delenv(var, raising=False)
     env_vacio = tmp_path / ".env.empty"
     env_vacio.write_text("LANGSMITH_ENDPOINT=\n", encoding="utf-8")

@@ -4,11 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Pizzería La Fogata — Atención y Pedidos</title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css" rel="stylesheet">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.2/font/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="https://cdn.datatables.net/3.1.8/css/dataTables.bootstrap5.min.css" rel="stylesheet">
-  <link href="https://cdn.datatables.net/buttons/4.1.4/css/buttons.bootstrap5.min.css" rel="stylesheet">
-  <link href="/static/styles.css" rel="stylesheet">
+  <link href="/static/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
+  <link href="/static/vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="/static/vendor/datatables/dataTables.bootstrap5.min.css" rel="stylesheet">
+  <link href="/static/vendor/datatables/buttons.bootstrap5.min.css" rel="stylesheet">
+  <link href="/static/styles.css?v=u5-4" rel="stylesheet">
 </head>
 <body>
   <nav class="navbar navbar-expand-lg navbar-dark fogata-navbar shadow-sm">
@@ -17,7 +17,10 @@
         <i class="bi bi-fire fogata-brand-icon"></i>
         <span>Pizzería La Fogata</span>
       </a>
-      <span class="badge fogata-badge-sede">Uriangato, Gto. · Horno a la leña</span>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="badge fogata-badge-sede" id="badge-estado-operativo">Offline · Local (CPU)</span>
+        <span class="badge fogata-badge-sede">Uriangato, Gto. · Horno a la leña</span>
+      </div>
     </div>
   </nav>
 
@@ -86,7 +89,7 @@
               <div class="card-body chat-mensajes" id="chat-mensajes">
                 <div class="mensaje-asistente mb-3">
                   <div class="burbuja">
-                    ¡Bienvenido a <strong>Pizzería La Fogata</strong>! Puedo mostrarte nuestro menú, estimar el tiempo de entrega según el clima y tomar tu pedido para revisión en sucursal.
+                    ¡Bienvenido a <strong>Pizzería La Fogata</strong>! Puedo mostrarte nuestro menú, estimar el tiempo de tu pedido y registrarlo para revisión en sucursal.
                   </div>
                 </div>
               </div>
@@ -141,6 +144,38 @@
             <div class="card shadow-sm h-100">
               <div class="card-body d-flex justify-content-between align-items-center gap-3">
                 <div>
+                  <h5 class="card-title mb-1">Modo de red</h5>
+                  <p class="text-muted small mb-0" id="texto-modo-red">
+                    Offline: sin salidas externas ni consultas en línea.
+                  </p>
+                </div>
+                <div class="form-check form-switch fs-4 mb-0">
+                  <input class="form-check-input" type="checkbox" role="switch" id="switch-modo-red" aria-label="Cambiar modo de red entre offline y online">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-md-6">
+            <div class="card shadow-sm h-100">
+              <div class="card-body d-flex justify-content-between align-items-center gap-3">
+                <div>
+                  <h5 class="card-title mb-1">Motor de inferencia</h5>
+                  <p class="text-muted small mb-0" id="texto-motor-inferencia">
+                    Local (CPU) — encendido cambia a Gemini (API externa).
+                  </p>
+                </div>
+                <div class="form-check form-switch fs-4 mb-0">
+                  <input class="form-check-input" type="checkbox" role="switch" id="switch-motor-inferencia" aria-label="Cambiar motor de inferencia entre local y Gemini">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-md-6">
+            <div class="card shadow-sm h-100">
+              <div class="card-body d-flex justify-content-between align-items-center gap-3">
+                <div>
                   <h5 class="card-title mb-1">Protección de atención</h5>
                   <p class="text-muted small mb-0">
                     Verifica reglas del negocio, precios oficiales y privacidad antes de responder.
@@ -170,15 +205,62 @@
           </div>
         </div>
 
+        <div class="card shadow-sm mb-4" id="card-monitoreo">
+          <div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <h6 class="mb-0 fw-semibold">Monitoreo operativo</h6>
+              <small class="text-muted">Estado del motor, latencia del último turno y uso de CPU/RAM</small>
+            </div>
+            <button class="btn btn-outline-secondary btn-sm" id="btn-refrescar-monitoreo" type="button">
+              <i class="bi bi-arrow-clockwise me-1"></i> Actualizar
+            </button>
+          </div>
+          <div class="card-body">
+            <div class="row g-3 small" id="panel-monitoreo-metricas">
+              <div class="col-6 col-md-3">
+                <div class="text-muted">Modo de red</div>
+                <div class="fw-semibold" id="mon-modo-red">offline</div>
+              </div>
+              <div class="col-6 col-md-3">
+                <div class="text-muted">Motor / Dispositivo</div>
+                <div class="fw-semibold" id="mon-motor-dispositivo">local · CPU</div>
+              </div>
+              <div class="col-6 col-md-3">
+                <div class="text-muted">Modelo cargado</div>
+                <div class="fw-semibold text-truncate" id="mon-modelo">—</div>
+              </div>
+              <div class="col-6 col-md-3">
+                <div class="text-muted">Latencia último turno</div>
+                <div class="fw-semibold" id="mon-latencia">—</div>
+              </div>
+              <div class="col-6 col-md-3">
+                <div class="text-muted">Uso de CPU</div>
+                <div class="fw-semibold" id="mon-cpu">—</div>
+              </div>
+              <div class="col-6 col-md-3">
+                <div class="text-muted">RAM proceso</div>
+                <div class="fw-semibold" id="mon-ram-proc">—</div>
+              </div>
+              <div class="col-12 col-md-6">
+                <div class="text-muted">RAM sistema</div>
+                <div class="fw-semibold" id="mon-ram-sys">—</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="card shadow-sm">
           <div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
               <h5 class="mb-0 fw-semibold">Historial de eventos y alertas</h5>
-              <small class="text-muted">Registro automático con datos personales protegidos</small>
+              <small class="text-muted">Registro estructurado JSONL y CSV con datos personales protegidos</small>
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex gap-2 flex-wrap">
+              <a class="btn btn-outline-secondary btn-sm" href="/api/auditoria/jsonl/descargar">
+                <i class="bi bi-filetype-json me-1"></i> JSONL
+              </a>
               <a class="btn btn-outline-secondary btn-sm" href="/api/auditoria/csv">
-                <i class="bi bi-download me-1"></i> Descargar registro
+                <i class="bi bi-download me-1"></i> CSV
               </a>
               <button class="btn btn-outline-secondary btn-sm" id="btn-refrescar-auditoria" type="button">
                 <i class="bi bi-arrow-clockwise me-1"></i> Actualizar
@@ -192,8 +274,9 @@
                   <tr>
                     <th>Fecha</th>
                     <th>Evento</th>
-                    <th>Conversación</th>
-                    <th>Protección</th>
+                    <th>Modo / Motor</th>
+                    <th>Red</th>
+                    <th>Latencia</th>
                     <th>Detalle</th>
                   </tr>
                 </thead>
@@ -247,12 +330,12 @@
 
   <div class="toast-container position-fixed bottom-0 end-0 p-3" id="contenedor-toasts"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"></script>
-  <script src="https://cdn.datatables.net/3.1.8/js/dataTables.min.js"></script>
-  <script src="https://cdn.datatables.net/3.1.8/js/dataTables.bootstrap5.min.js"></script>
-  <script src="https://cdn.datatables.net/buttons/4.1.4/js/dataTables.buttons.min.js"></script>
-  <script src="https://cdn.datatables.net/buttons/4.1.4/js/buttons.bootstrap5.min.js"></script>
-  <script src="https://cdn.datatables.net/buttons/4.1.4/js/buttons.html5.min.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/static/vendor/datatables/dataTables.min.js"></script>
+  <script src="/static/vendor/datatables/dataTables.bootstrap5.min.js"></script>
+  <script src="/static/vendor/datatables/dataTables.buttons.min.js"></script>
+  <script src="/static/vendor/datatables/buttons.bootstrap5.min.js"></script>
+  <script src="/static/vendor/datatables/buttons.html5.min.js"></script>
+  <script src="/static/app.js?v=u5-4"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 (() => {
-  const DT_ES_MX = "https://cdn.datatables.net/plug-ins/3.1.8/i18n/es-MX.json";
+  const DT_ES_MX = "/static/vendor/datatables/es-MX.json";
   const EVENTOS_AMIGABLES = {
     BLOQUEO_ENTRADA: "Mensaje bloqueado",
     HERRAMIENTA_BLOQUEADA: "Acción bloqueada",
@@ -8,8 +8,18 @@
     KILL_SWITCH_DESACTIVADO: "Asistente reanudado",
     BLOQUEO_KILL_SWITCH: "Bloqueado por pausa",
     CAMBIO_GUARDRAILS: "Cambio de protección",
+    CAMBIO_MODO_RED: "Cambio de modo de red",
+    CAMBIO_MOTOR_INFERENCIA: "Cambio de motor",
+    CONFLICTO_OFFLINE_GEMINI: "Conflicto offline + API",
+    RED_BLOQUEADA: "Salida de red bloqueada",
+    RED_PERMITIDA: "Salida de red permitida",
+    ALUCINACION_PEDIDO_BLOQUEADA: "Registro no confirmado bloqueado",
+    ALUCINACION_CLIMA_CORREGIDA: "Mención de clima corregida",
+    ALUCINACION_TIEMPO_BLOQUEADA: "Tiempo sin cálculo bloqueado",
+    TURNO_ATENDIDO: "Turno atendido",
     PEDIDO_APROBADO: "Pedido aprobado",
     PEDIDO_RECHAZADO: "Pedido rechazado",
+    PEDIDO_ESTADO_ACTUALIZADO: "Estado de pedido actualizado",
   };
 
   let hiloActual = `conv-${Date.now()}`;
@@ -28,6 +38,11 @@
   const bannerPausa = document.getElementById("banner-pausa");
   const badgePendientes = document.getElementById("badge-pendientes");
   const switchProteccion = document.getElementById("switch-guardrails");
+  const switchModoRed = document.getElementById("switch-modo-red");
+  const switchMotorInferencia = document.getElementById("switch-motor-inferencia");
+  const textoModoRed = document.getElementById("texto-modo-red");
+  const textoMotorInferencia = document.getElementById("texto-motor-inferencia");
+  const badgeEstadoOperativo = document.getElementById("badge-estado-operativo");
   const btnParo = document.getElementById("btn-kill-switch");
   const textoEstadoServicio = document.getElementById("texto-estado-servicio");
 
@@ -55,7 +70,76 @@
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function formatearInlineMarkdown(lineaEscapada) {
+    // Se ejecuta siempre sobre texto ya escapado con escapeHtml (anti-XSS)
+    return lineaEscapada
+      .replace(/`([^`\n]+?)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/(?<!\*)\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?!\*)/g, "<em>$1</em>");
+  }
+
+  function formatearMensajeAsistente(texto) {
+    const lineas = String(texto ?? "").replace(/\r\n?/g, "\n").split("\n");
+    const bloques = [];
+    let parrafo = [];
+    let tipoLista = null;
+    let itemsLista = [];
+
+    const cerrarParrafo = () => {
+      if (parrafo.length) {
+        bloques.push(`<p class="mb-2">${parrafo.join("<br>")}</p>`);
+        parrafo = [];
+      }
+    };
+
+    const cerrarLista = () => {
+      if (tipoLista && itemsLista.length) {
+        const cls = "mb-2 ps-3";
+        bloques.push(`<${tipoLista} class="${cls}">${itemsLista.map((i) => `<li>${i}</li>`).join("")}</${tipoLista}>`);
+      }
+      tipoLista = null;
+      itemsLista = [];
+    };
+
+    for (const lineaRaw of lineas) {
+      const linea = lineaRaw.trim();
+      if (!linea) {
+        cerrarParrafo();
+        cerrarLista();
+        continue;
+      }
+
+      const matchUl = lineaRaw.match(/^\s*[-*•]\s+(.+)$/);
+      const matchOl = lineaRaw.match(/^\s*\d+\.\s+(.+)$/);
+      const matchHeading = lineaRaw.match(/^\s*#{1,3}\s+(.+)$/);
+
+      if (matchUl) {
+        cerrarParrafo();
+        if (tipoLista !== "ul") cerrarLista();
+        tipoLista = "ul";
+        itemsLista.push(formatearInlineMarkdown(escapeHtml(matchUl[1].trim())));
+      } else if (matchOl) {
+        cerrarParrafo();
+        if (tipoLista !== "ol") cerrarLista();
+        tipoLista = "ol";
+        itemsLista.push(formatearInlineMarkdown(escapeHtml(matchOl[1].trim())));
+      } else if (matchHeading) {
+        cerrarParrafo();
+        cerrarLista();
+        bloques.push(`<div class="fw-semibold mb-1">${formatearInlineMarkdown(escapeHtml(matchHeading[1].trim()))}</div>`);
+      } else {
+        cerrarLista();
+        parrafo.push(formatearInlineMarkdown(escapeHtml(linea)));
+      }
+    }
+
+    cerrarParrafo();
+    cerrarLista();
+    return bloques.join("") || escapeHtml(texto);
   }
 
   function agregarBurbuja(rol, texto, acciones = []) {
@@ -76,7 +160,8 @@
           })
           .join("")}</div>`
       : "";
-    div.innerHTML = `<div class="burbuja">${escapeHtml(texto)}</div>${badges}`;
+    const contenidoHtml = rol === "asistente" ? formatearMensajeAsistente(texto) : escapeHtml(texto);
+    div.innerHTML = `<div class="burbuja">${contenidoHtml}</div>${badges}`;
     chatMensajes.appendChild(div);
     chatMensajes.scrollTop = chatMensajes.scrollHeight;
   }
@@ -163,6 +248,7 @@
       await cargarHilos();
       await cargarPedidos();
       await cargarAuditoria();
+      await cargarMonitoreo();
     } catch {
       mostrarToast("No se pudo enviar el mensaje. Intenta de nuevo.", "danger");
     } finally {
@@ -175,11 +261,48 @@
     const mapa = {
       PENDIENTE: "warning",
       CONFIRMADO: "success",
+      EN_PREPARACION: "info",
+      EN_REPARTO: "primary",
+      ENTREGADO: "dark",
       RECHAZADO: "danger",
       CANCELADO: "secondary",
     };
     const cls = mapa[estado] || "secondary";
     return `<span class="badge text-bg-${cls}">${escapeHtml(estado)}</span>`;
+  }
+
+  function botonesTransicion(pedido) {
+    const id = pedido.id;
+    const est = pedido.estado;
+    const botones = [`<button class="btn btn-sm btn-outline-primary ver-pedido" data-id="${id}">Ver</button>`];
+    if (est === "CONFIRMADO") {
+      botones.push(`<button class="btn btn-sm btn-outline-info avanzar-pedido" data-id="${id}" data-estado="EN_PREPARACION">En preparación</button>`);
+    } else if (est === "EN_PREPARACION") {
+      if (pedido.tipo_entrega === "domicilio") {
+        botones.push(`<button class="btn btn-sm btn-outline-primary avanzar-pedido" data-id="${id}" data-estado="EN_REPARTO">En reparto</button>`);
+      }
+      botones.push(`<button class="btn btn-sm btn-outline-success avanzar-pedido" data-id="${id}" data-estado="ENTREGADO">Entregado</button>`);
+    } else if (est === "EN_REPARTO") {
+      botones.push(`<button class="btn btn-sm btn-outline-success avanzar-pedido" data-id="${id}" data-estado="ENTREGADO">Entregado</button>`);
+    }
+    return `<div class="d-flex flex-wrap gap-1">${botones.join("")}</div>`;
+  }
+
+  async function cambiarEstadoPedido(id, estado, motivo = "") {
+    const res = await fetch(`/api/pedidos/${id}/estado`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ estado, motivo }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      mostrarToast(data.detail || "No se pudo actualizar el estado.", "danger");
+      return false;
+    }
+    mostrarToast(`Pedido #${id} actualizado a ${estado}.`, "success");
+    await cargarPedidos();
+    await cargarAuditoria();
+    return true;
   }
 
   async function cargarPedidos() {
@@ -203,7 +326,7 @@
       `$${Number(p.total).toFixed(2)}`,
       badgeEstado(p.estado),
       escapeHtml((p.creado_en || "").replace("T", " ")),
-      `<button class="btn btn-sm btn-outline-primary ver-pedido" data-id="${p.id}">Ver</button>`,
+      botonesTransicion(p),
     ]);
 
     if (!tablaPedidos) {
@@ -232,9 +355,14 @@
   }
 
   document.getElementById("tabla-pedidos").addEventListener("click", (e) => {
-    const btn = e.target.closest(".ver-pedido");
-    if (btn) {
-      abrirModalPedido(Number(btn.dataset.id));
+    const btnVer = e.target.closest(".ver-pedido");
+    if (btnVer) {
+      abrirModalPedido(Number(btnVer.dataset.id));
+      return;
+    }
+    const btnAv = e.target.closest(".avanzar-pedido");
+    if (btnAv) {
+      cambiarEstadoPedido(Number(btnAv.dataset.id), btnAv.dataset.estado);
     }
   });
 
@@ -250,12 +378,33 @@
       .map((i) => `<li>${i.cantidad}x ${escapeHtml(i.nombre)} — $${Number(i.subtotal).toFixed(2)}</li>`)
       .join("");
 
+    const accionesEstadoHtml = [];
+    if (pedido.estado === "CONFIRMADO") {
+      accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-info modal-avanzar-pedido" data-id="${pedido.id}" data-estado="EN_PREPARACION">Pasar a preparación</button>`);
+    } else if (pedido.estado === "EN_PREPARACION") {
+      if (pedido.tipo_entrega === "domicilio") {
+        accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-primary modal-avanzar-pedido" data-id="${pedido.id}" data-estado="EN_REPARTO">Pasar a reparto</button>`);
+      }
+      accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-success modal-avanzar-pedido" data-id="${pedido.id}" data-estado="ENTREGADO">Marcar entregado</button>`);
+    } else if (pedido.estado === "EN_REPARTO") {
+      accionesEstadoHtml.push(`<button type="button" class="btn btn-sm btn-outline-success modal-avanzar-pedido" data-id="${pedido.id}" data-estado="ENTREGADO">Marcar entregado</button>`);
+    }
+
     document.getElementById("modal-pedido-cuerpo").innerHTML = `
       <p><strong>Estado:</strong> ${badgeEstado(pedido.estado)}</p>
       <p><strong>Entrega:</strong> ${escapeHtml(pedido.tipo_entrega)} (${escapeHtml(pedido.direccion)})</p>
       <p><strong>Notas:</strong> ${escapeHtml(pedido.notas || "Sin notas")}</p>
       <ul>${listaItems}</ul>
-      <h5 class="text-end">Total: $${Number(pedido.total).toFixed(2)} MXN</h5>`;
+      <h5 class="text-end">Total: $${Number(pedido.total).toFixed(2)} MXN</h5>
+      ${accionesEstadoHtml.length ? `<div class="d-flex flex-wrap gap-2 mt-3">${accionesEstadoHtml.join("")}</div>` : ""}`;
+
+    document.querySelectorAll(".modal-avanzar-pedido").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const motivo = document.getElementById("input-motivo-decision").value.trim();
+        const ok = await cambiarEstadoPedido(Number(btn.dataset.id), btn.dataset.estado, motivo);
+        if (ok) modalPedido.hide();
+      });
+    });
 
     const esPendiente = pedido.estado === "PENDIENTE";
     document.getElementById("btn-modal-aprobar").disabled = !esPendiente;
@@ -288,6 +437,32 @@
 
   function actualizarUIGobernanza(estado) {
     switchProteccion.checked = Boolean(estado.guardrails_activos);
+    if (switchModoRed && estado.modo_red) {
+      const esOnline = estado.modo_red === "online";
+      switchModoRed.checked = esOnline;
+      if (textoModoRed) {
+        textoModoRed.textContent = esOnline
+          ? "Online: solo se permiten dominios autorizados."
+          : "Offline: sin salidas externas ni consultas en línea.";
+      }
+    }
+    if (switchMotorInferencia && estado.motor_inferencia) {
+      const esGemini = estado.motor_inferencia === "gemini";
+      switchMotorInferencia.checked = esGemini;
+      if (textoMotorInferencia) {
+        textoMotorInferencia.textContent = esGemini
+          ? "Gemini (API externa) activo en modo online."
+          : `Local (${estado.dispositivo_local || "CPU"}) activo sin depender de internet.`;
+      }
+    }
+    if (badgeEstadoOperativo && estado.modo_red && estado.motor_inferencia) {
+      const modoTxt = estado.modo_red === "online" ? "Online" : "Offline";
+      const motorTxt =
+        estado.motor_inferencia === "gemini"
+          ? "Nube"
+          : `Local (${estado.dispositivo_local || "CPU"})`;
+      badgeEstadoOperativo.textContent = `${modoTxt} · ${motorTxt}`;
+    }
     servicioPausado = Boolean(estado.kill_switch_activo);
     if (servicioPausado) {
       bannerPausa.classList.remove("d-none");
@@ -310,20 +485,51 @@
     actualizarUIGobernanza(await res.json());
   }
 
+  async function cargarMonitoreo() {
+    const res = await fetch("/api/monitoreo");
+    if (!res.ok) return;
+    const m = await res.json();
+    const setTxt = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+    setTxt("mon-modo-red", m.modo_red || "offline");
+    setTxt("mon-motor-dispositivo", `${m.motor_inferencia || "local"} · ${m.dispositivo || "CPU"}`);
+    setTxt("mon-modelo", m.modelo_cargado || "—");
+    setTxt("mon-latencia", m.ultima_latencia_ms != null ? `${Number(m.ultima_latencia_ms).toFixed(0)} ms` : "—");
+    setTxt("mon-cpu", m.cpu_porcentaje != null ? `${Number(m.cpu_porcentaje).toFixed(1)}%` : "—");
+    setTxt("mon-ram-proc", m.ram_proceso_mb != null ? `${Number(m.ram_proceso_mb).toFixed(0)} MB` : "—");
+    setTxt(
+      "mon-ram-sys",
+      m.ram_sistema_total_gb != null
+        ? `${Number(m.ram_sistema_usada_gb).toFixed(2)} / ${Number(m.ram_sistema_total_gb).toFixed(2)} GB (${Number(m.ram_sistema_porcentaje).toFixed(0)}%)`
+        : "—"
+    );
+  }
+
+  function badgeAccionRed(accion) {
+    const mapa = {
+      permitido: "success",
+      bloqueado: "danger",
+      local: "secondary",
+    };
+    const cls = mapa[accion] || "secondary";
+    return `<span class="badge text-bg-${cls}">${escapeHtml(accion || "local")}</span>`;
+  }
+
   async function cargarAuditoria() {
-    const res = await fetch("/api/auditoria");
+    const res = await fetch("/api/auditoria/jsonl");
     if (!res.ok) return;
     const data = await res.json();
     const registros = data.registros || [];
 
     const filas = registros.map((r) => [
-      escapeHtml((r.fecha || "").replace("T", " ")),
+      escapeHtml((r.timestamp || r.fecha || "").replace("T", " ")),
       escapeHtml(EVENTOS_AMIGABLES[r.evento] || r.evento),
-      escapeHtml(r.thread_id || "-"),
-      r.guardrails_activos === "SI"
-        ? '<span class="badge text-bg-success">Activa</span>'
-        : '<span class="badge text-bg-secondary">Apagada</span>',
-      escapeHtml(r.detalle || ""),
+      escapeHtml(`${r.modo_red || "offline"} / ${r.motor_inferencia || "local"}`),
+      badgeAccionRed(r.accion_red),
+      r.latencia_ms != null ? `${Number(r.latencia_ms).toFixed(0)} ms` : "—",
+      escapeHtml(r.detalle_sin_pii || r.detalle || ""),
     ]);
 
     if (!tablaAuditoria) {
@@ -348,6 +554,64 @@
       tablaAuditoria.rows.add(filas);
       tablaAuditoria.draw();
     }
+  }
+
+  if (switchModoRed) {
+    switchModoRed.addEventListener("change", async () => {
+      const modo = switchModoRed.checked ? "online" : "offline";
+      try {
+        const res = await fetch("/api/gobernanza/modo-red", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ modo_red: modo }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          switchModoRed.checked = !switchModoRed.checked;
+          mostrarToast(data.detail || "No se pudo cambiar el modo de red.", "danger");
+          return;
+        }
+        actualizarUIGobernanza(data);
+        if (data.motor_forzado_local) {
+          mostrarToast("Modo offline activo: motor cambiado automáticamente a local.", "warning");
+        } else {
+          mostrarToast(`Modo de red: ${modo}.`, modo === "offline" ? "success" : "info");
+        }
+        await cargarAuditoria();
+      } catch {
+        switchModoRed.checked = !switchModoRed.checked;
+        mostrarToast("No se pudo cambiar el modo de red.", "danger");
+      }
+    });
+  }
+
+  if (switchMotorInferencia) {
+    switchMotorInferencia.addEventListener("change", async () => {
+      const motor = switchMotorInferencia.checked ? "gemini" : "local";
+      try {
+        const res = await fetch("/api/gobernanza/motor-inferencia", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ motor_inferencia: motor }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          switchMotorInferencia.checked = !switchMotorInferencia.checked;
+          mostrarToast(
+            data.detail || "No se puede usar API externa en modo offline.",
+            res.status === 409 ? "warning" : "danger"
+          );
+          await cargarAuditoria();
+          return;
+        }
+        actualizarUIGobernanza(data);
+        mostrarToast(`Motor de inferencia: ${motor}.`, motor === "local" ? "success" : "info");
+        await cargarAuditoria();
+      } catch {
+        switchMotorInferencia.checked = !switchMotorInferencia.checked;
+        mostrarToast("No se pudo cambiar el motor de inferencia.", "danger");
+      }
+    });
   }
 
   switchProteccion.addEventListener("change", async () => {
@@ -411,14 +675,18 @@
   document.getElementById("btn-modal-rechazar").addEventListener("click", () => decidirPedido("rechazar"));
   document.getElementById("btn-refrescar-pedidos").addEventListener("click", cargarPedidos);
   document.getElementById("btn-refrescar-auditoria").addEventListener("click", cargarAuditoria);
+  const btnRefMon = document.getElementById("btn-refrescar-monitoreo");
+  if (btnRefMon) btnRefMon.addEventListener("click", cargarMonitoreo);
   document.getElementById("tab-pedidos-btn").addEventListener("shown.bs.tab", cargarPedidos);
   document.getElementById("tab-control-btn").addEventListener("shown.bs.tab", () => {
     cargarGobernanza();
+    cargarMonitoreo();
     cargarAuditoria();
   });
 
   cargarHilos();
   cargarPedidos();
   cargarGobernanza();
+  cargarMonitoreo();
   cargarAuditoria();
 })();

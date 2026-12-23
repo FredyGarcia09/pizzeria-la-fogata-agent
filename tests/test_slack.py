@@ -24,6 +24,7 @@ def test_slack_modo_simulado_sin_credenciales(settings_prueba):
 
 
 def test_slack_webhook_exitoso(settings_prueba):
+    settings_prueba.modo_red = "online"
     settings_prueba.slack_webhook_url = "https://hooks.slack.com/services/T000/B000/XXXX"
     captura = {}
 
@@ -46,6 +47,7 @@ def test_slack_webhook_exitoso(settings_prueba):
 
 
 def test_slack_bot_token_exitoso(settings_prueba):
+    settings_prueba.modo_red = "online"
     settings_prueba.slack_bot_token = "xoxb-test-token"
     settings_prueba.slack_channel_id = "C123456"
     captura = {}
@@ -66,6 +68,7 @@ def test_slack_bot_token_exitoso(settings_prueba):
 
 
 def test_slack_bot_token_falla_si_falta_ok_o_es_false(settings_prueba):
+    settings_prueba.modo_red = "online"
     settings_prueba.slack_bot_token = "xoxb-test-token"
     settings_prueba.slack_channel_id = "C123456"
 

@@ -9,12 +9,14 @@ from pydantic import BaseModel, Field
 
 from src.config import Settings, cargar_settings
 from src.grafo.agente import ServicioAgenteFogata
+from src.seguridad.politica import ConflictoPoliticaError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 NOMBRES_ACCIONES = {
     "consultar_menu": "Menú consultado",
     "calcular_total_pedido": "Total calculado",
+    "estimar_tiempo_entrega": "Tiempo estimado",
     "registrar_pedido_pendiente": "Pedido registrado",
     "consultar_mis_pedidos": "Historial revisado",
     "consultar_politicas_faq": "Políticas consultadas",
@@ -45,12 +47,25 @@ class SolicitudDecisionPedido(BaseModel):
     motivo: str = Field(default="", max_length=300)
 
 
+class SolicitudEstadoPedido(BaseModel):
+    estado: str = Field(..., min_length=2, max_length=30)
+    motivo: str = Field(default="", max_length=300)
+
+
 class SolicitudGuardrails(BaseModel):
     activos: bool
 
 
 class SolicitudKillSwitch(BaseModel):
     activo: bool
+
+
+class SolicitudModoRed(BaseModel):
+    modo_red: str
+
+
+class SolicitudMotorInferencia(BaseModel):
+    motor_inferencia: str
 
 
 def crear_app(
@@ -82,7 +97,7 @@ def crear_app(
 
     @app.get("/")
     def inicio() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/salud")
     def salud() -> dict[str, Any]:
@@ -148,6 +163,14 @@ def crear_app(
             raise HTTPException(status_code=400, detail=res.get("error", "No se pudo rechazar"))
         return res
 
+    @app.post("/api/pedidos/{pedido_id}/estado")
+    def avanzar_estado_pedido(pedido_id: int, body: SolicitudEstadoPedido) -> dict[str, Any]:
+        srv = obtener_servicio()
+        try:
+            return srv.avanzar_estado_pedido(pedido_id=pedido_id, nuevo_estado=body.estado, motivo=body.motivo)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/api/gobernanza")
     def obtener_gobernanza() -> dict[str, Any]:
         srv = obtener_servicio()
@@ -163,10 +186,47 @@ def crear_app(
         srv = obtener_servicio()
         return srv.establecer_kill_switch(body.activo, usuario="panel-web")
 
+    @app.post("/api/gobernanza/modo-red")
+    def cambiar_modo_red(body: SolicitudModoRed) -> dict[str, Any]:
+        srv = obtener_servicio()
+        try:
+            return srv.establecer_modo_red(body.modo_red, usuario="panel-web")
+        except ConflictoPoliticaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/gobernanza/motor-inferencia")
+    def cambiar_motor_inferencia(body: SolicitudMotorInferencia) -> dict[str, Any]:
+        srv = obtener_servicio()
+        try:
+            return srv.establecer_motor_inferencia(body.motor_inferencia, usuario="panel-web")
+        except ConflictoPoliticaError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/monitoreo")
+    def obtener_monitoreo() -> dict[str, Any]:
+        srv = obtener_servicio()
+        return srv.obtener_monitoreo()
+
     @app.get("/api/auditoria")
     def listar_auditoria() -> dict[str, Any]:
         srv = obtener_servicio()
         return {"registros": srv.listar_auditoria()}
+
+    @app.get("/api/auditoria/jsonl")
+    def listar_auditoria_jsonl() -> dict[str, Any]:
+        srv = obtener_servicio()
+        return {"registros": srv.listar_auditoria_jsonl()}
+
+    @app.get("/api/auditoria/jsonl/descargar")
+    def exportar_auditoria_jsonl() -> PlainTextResponse:
+        srv = obtener_servicio()
+        ruta = srv.bitacora.ruta_jsonl
+        contenido = ruta.read_text(encoding="utf-8") if ruta.exists() else ""
+        return PlainTextResponse(
+            content=contenido,
+            media_type="application/x-ndjson; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="auditoria_la_fogata.jsonl"'},
+        )
 
     @app.get("/api/auditoria/csv")
     def exportar_auditoria_csv() -> PlainTextResponse:

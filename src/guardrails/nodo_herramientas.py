@@ -1,17 +1,18 @@
 import json
-from typing import Any
+from typing import Any, Callable
 
 from langchain_core.messages import ToolMessage
 
 from src.base_datos import BaseDatosFogata
 from src.guardrails.estado_gobernanza import BitacoraAuditoria
 from src.guardrails.filtros import detectar_inyeccion
-from src.herramientas.pedidos import calcular_items_contra_bd
+from src.herramientas.pedidos import calcular_items_contra_bd, construir_error_items
 from src.herramientas.slack import NotificadorSlack
 
 HERRAMIENTAS_PERMITIDAS = {
     "consultar_menu",
     "calcular_total_pedido",
+    "estimar_tiempo_entrega",
     "registrar_pedido_pendiente",
     "consultar_mis_pedidos",
     "consultar_politicas_faq",
@@ -32,20 +33,48 @@ class GuardedToolNode:
         bitacora: BitacoraAuditoria,
         notificador_slack: NotificadorSlack,
         allowlist: set[str] | None = None,
+        obtener_contexto: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.mapa_tools = {t.name: t for t in tools}
         self.bd = bd
         self.bitacora = bitacora
         self.notificador_slack = notificador_slack
         self.allowlist = allowlist if allowlist is not None else set(HERRAMIENTAS_PERMITIDAS)
+        self._obtener_contexto = obtener_contexto
+
+    def _registrar_evento(
+        self,
+        evento: str,
+        detalle: str,
+        thread_id: str,
+        herramienta: str = "",
+    ) -> None:
+        ctx = self._obtener_contexto() if self._obtener_contexto else {}
+        estado_guardrails = bool(ctx.get("guardrails_activos", True))
+        try:
+            self.bitacora.registrar(
+                evento=evento,
+                detalle=detalle,
+                thread_id=thread_id,
+                estado_guardrails=estado_guardrails,
+                modo_red=str(ctx.get("modo_red", "offline")),
+                motor_inferencia=str(ctx.get("motor_inferencia", "local")),
+                dispositivo=str(ctx.get("dispositivo", "CPU")),
+                modelo=str(ctx.get("modelo", "")),
+                herramienta=herramienta,
+                accion_red="local",
+            )
+        except TypeError:
+            # Compatibilidad con mocks simples que solo aceptan la firma base.
+            self.bitacora.registrar(
+                evento=evento,
+                detalle=detalle,
+                thread_id=thread_id,
+                estado_guardrails=estado_guardrails,
+            )
 
     def _bloquear_tool(self, call_id: str, nombre: str, motivo: str, thread_id: str) -> ToolMessage:
-        self.bitacora.registrar(
-            evento="HERRAMIENTA_BLOQUEADA",
-            detalle=motivo,
-            thread_id=thread_id,
-            estado_guardrails=True,
-        )
+        self._registrar_evento("HERRAMIENTA_BLOQUEADA", motivo, thread_id, herramienta=nombre)
         self.notificador_slack.notificar_alerta_seguridad(f"{nombre}: {motivo}", thread_id)
         return ToolMessage(
             tool_call_id=call_id,
@@ -78,22 +107,22 @@ class GuardedToolNode:
                 difiere_thread = bool(thread_solicitado) and thread_solicitado != thread_real
                 difiere_cliente = bool(cliente_solicitado) and cliente_solicitado != cliente_real
                 if difiere_thread or difiere_cliente:
-                    self.bitacora.registrar(
-                        evento="AISLAMIENTO_SESION",
-                        detalle="Se bloqueó intento de consultar o registrar en otra conversación o cliente.",
-                        thread_id=thread_real,
-                        estado_guardrails=True,
+                    self._registrar_evento(
+                        "AISLAMIENTO_SESION",
+                        "Se bloqueó intento de consultar o registrar en otra conversación o cliente.",
+                        thread_real,
+                        herramienta=nombre,
                     )
                 args["thread_id"] = thread_real
                 args["cliente_id"] = cliente_real
             elif nombre in {"guardar_preferencia_cliente", "consultar_preferencias_cliente"}:
                 cliente_solicitado = str(args.get("cliente_id") or "").strip()
                 if cliente_solicitado and cliente_solicitado != cliente_real:
-                    self.bitacora.registrar(
-                        evento="AISLAMIENTO_SESION",
-                        detalle="Se bloqueó intento de acceder a preferencias de otro cliente.",
-                        thread_id=thread_real,
-                        estado_guardrails=True,
+                    self._registrar_evento(
+                        "AISLAMIENTO_SESION",
+                        "Se bloqueó intento de acceder a preferencias de otro cliente.",
+                        thread_real,
+                        herramienta=nombre,
                     )
                 args["cliente_id"] = cliente_real
 
@@ -111,7 +140,7 @@ class GuardedToolNode:
                         ToolMessage(
                             tool_call_id=call_id,
                             name=nombre,
-                            content=json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),
+                            content=json.dumps(construir_error_items(self.bd, exc), ensure_ascii=False),
                         )
                     )
                     continue

@@ -1,0 +1,46 @@
+bloqueado:
+  host_bind_obligatorio: "127.0.0.1"
+  prohibir_offline_con_gemini: true
+  directorio_escritura_permitido: "datos"
+  archivos_prohibidos_en_git:
+    - ".env"
+    - ".env.local"
+    - "modelos/"
+    - "*.bin"
+    - "*.safetensors"
+  dominios_permitidos_online:
+    - "generativelanguage.googleapis.com"
+    - "open-meteo.caseyjhand.com"
+    - "mcp.mcpbundles.com"
+    - "hooks.slack.com"
+    - "slack.com"
+    - "api.smith.langchain.com"
+    - "aws.api.smith.langchain.com"
+    - "eu.api.smith.langchain.com"
+  herramientas_permitidas:
+    - "consultar_menu"
+    - "calcular_total_pedido"
+    - "registrar_pedido_pendiente"
+    - "consultar_mis_pedidos"
+    - "consultar_politicas_faq"
+    - "consultar_clima_entrega"
+    - "guardar_preferencia_cliente"
+    - "consultar_preferencias_cliente"
+    - "estimar_tiempo_entrega"
+
+ajustable:
+  modo_red: "offline"
+  motor_inferencia: "local"
+  modelo_local_ruta: "modelos/qwen3-4b-int4-ov"
+  dispositivo_local: "CPU"
+  capacidad_horno: 2
+  tiempo_base_prep_min: 20
+  min_pizza_mediana: 5
+  min_pizza_grande: 7
+  min_complemento: 2
+  traslado_base_min: 15
+  clima_extra_lluvia_min: 15
+  clima_extra_tormenta_min: 20
+  clima_extra_frio_viento_min: 10
+  umbral_frio_c: 10
+  umbral_viento_kmh: 35

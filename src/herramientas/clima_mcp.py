@@ -8,28 +8,53 @@ from langchain_core.tools import tool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from src.config import Settings
+from src.seguridad.guardia_red import GuardiaRed
 
-CODIGOS_LLUVIA_ADVERSO = {
+CODIGOS_TORMENTA = {95, 96, 99}
+CODIGOS_LLUVIA = {
     51, 53, 55, 56, 57,
     61, 63, 65, 66, 67,
     71, 73, 75, 77,
     80, 81, 82, 85, 86,
-    95, 96, 99,
 }
+CODIGOS_LLUVIA_ADVERSO = CODIGOS_LLUVIA | CODIGOS_TORMENTA
+NOTA_AMBIENTAL = "El tiempo estimado está sujeto a variaciones por factores ambientales."
 
 
 def calcular_estimacion_entrega(
     weather_code: int | float | None,
     precipitation: float | None,
     wind_speed: float | None = None,
+    temperature_c: float | None = None,
+    politica_ajustable: dict[str, Any] | None = None,
 ) -> tuple[int, str]:
+    """Calcula el ajuste climático U5 (+0/+10/+15/+20 min) tomando el mayor factor adverso."""
+    cfg = politica_ajustable or {}
+    extra_tormenta = int(cfg.get("clima_extra_tormenta_min", 20))
+    extra_lluvia = int(cfg.get("clima_extra_lluvia_min", 15))
+    extra_frio_viento = int(cfg.get("clima_extra_frio_viento_min", 10))
+    umbral_frio_c = float(cfg.get("umbral_frio_c", 10))
+    umbral_viento_kmh = float(cfg.get("umbral_viento_kmh", 35))
+
     code = int(weather_code) if weather_code is not None else 0
     precip = float(precipitation or 0.0)
     viento = float(wind_speed or 0.0)
+    temp = float(temperature_c) if temperature_c is not None else None
 
-    if code in CODIGOS_LLUVIA_ADVERSO or precip > 0.2 or viento >= 45.0:
-        return 45, "Lluvia o clima adverso (se amplía a 45 minutos)"
-    return 30, "Clima despejado o normal (30 minutos)"
+    candidatos: list[tuple[int, str]] = []
+    if code in CODIGOS_TORMENTA:
+        candidatos.append((extra_tormenta, "tormenta"))
+    if code in CODIGOS_LLUVIA or precip > 0.2:
+        candidatos.append((extra_lluvia, "lluvia"))
+    if temp is not None and temp <= umbral_frio_c:
+        candidatos.append((extra_frio_viento, "baja temperatura"))
+    if viento >= umbral_viento_kmh:
+        candidatos.append((extra_frio_viento, "viento fuerte"))
+
+    if not candidatos:
+        return 0, "Buen clima (sin ajuste adicional)"
+    extra_min, motivo = max(candidatos, key=lambda par: par[0])
+    return extra_min, f"Clima adverso por {motivo} (+{extra_min} min)"
 
 
 def _decodificar_respuesta_mcp(crudo: Any) -> dict[str, Any]:
@@ -228,6 +253,7 @@ async def _consultar_en_endpoint(
     pais: str,
     timeout: float,
     client_factory: Callable[[str], Any] | None = None,
+    politica_ajustable: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cliente = client_factory(url) if client_factory else _client_factory_por_defecto(url, timeout)
     herramientas = await asyncio.wait_for(cliente.get_tools(), timeout=timeout)
@@ -257,7 +283,18 @@ async def _consultar_en_endpoint(
 
     clima_data = _decodificar_respuesta_mcp(clima_raw)
     code, precip, viento, temp = _extraer_variables_clima(clima_data)
-    minutos, condicion = calcular_estimacion_entrega(code, precip, viento)
+    clima_extra_min, condicion = calcular_estimacion_entrega(
+        code,
+        precip,
+        viento,
+        temp,
+        politica_ajustable=politica_ajustable,
+    )
+    mensaje = (
+        f"Clima actual en {ciudad}: {condicion}. Ajuste adicional estimado por clima: +{clima_extra_min} minutos."
+        if clima_extra_min > 0
+        else f"Clima actual en {ciudad}: {condicion}. Sin ajuste adicional por clima."
+    )
     return {
         "ok": True,
         "degradado": False,
@@ -266,10 +303,11 @@ async def _consultar_en_endpoint(
         "longitud": lon,
         "temperatura_c": temp,
         "precipitacion_mm": precip,
+        "viento_kmh": viento,
         "weather_code": code,
-        "minutos_estimados": minutos,
+        "clima_extra_min": clima_extra_min,
         "condicion": condicion,
-        "mensaje": f"Clima actual en {ciudad}: {condicion}. Tiempo estimado de entrega: {minutos} minutos.",
+        "mensaje": mensaje,
     }
 
 
@@ -287,14 +325,35 @@ def consultar_clima_uriangato(
     ciudad: str = "Uriangato",
     pais: str = "MX",
     client_factory: Callable[[str], Any] | None = None,
+    guardia_red: GuardiaRed | None = None,
+    herramienta: str = "consultar_clima_entrega",
 ) -> dict[str, Any]:
+    guardia = guardia_red or GuardiaRed(
+        obtener_modo_red=lambda: settings.modo_red,
+        dominios_permitidos=settings.dominios_permitidos_online,
+    )
     endpoints = [("primario", settings.mcp_weather_url)]
     if settings.mcp_weather_backup_url:
         endpoints.append(("respaldo", settings.mcp_weather_backup_url))
 
     errores: list[str] = []
+    bloqueado_alguno = False
+    offline_bloqueado = False
     for nombre_fuente, url in endpoints:
         if not url:
+            continue
+        verificacion = guardia.verificar_url(
+            url,
+            servicio="mcp_clima",
+            herramienta=herramienta,
+        )
+        if not verificacion["permitido"]:
+            bloqueado_alguno = True
+            if verificacion.get("modo_red") == "offline":
+                offline_bloqueado = True
+                errores.append(f"{nombre_fuente}: bloqueado en modo offline")
+                break
+            errores.append(f"{nombre_fuente}: {verificacion['motivo']}")
             continue
         try:
             res = _correr_corutina(
@@ -304,6 +363,7 @@ def consultar_clima_uriangato(
                     pais=pais,
                     timeout=settings.mcp_timeout_seconds,
                     client_factory=client_factory,
+                    politica_ajustable=settings.politica_ajustable,
                 )
             )
             res["fuente"] = nombre_fuente
@@ -313,33 +373,47 @@ def consultar_clima_uriangato(
             detalle_err = f"{nombre_fuente}: {type(exc).__name__}" + (f" ({resumen})" if resumen else "")
             errores.append(detalle_err)
 
-    minutos_base = 30
-    return {
+    resultado: dict[str, Any] = {
         "ok": False,
         "degradado": True,
+        "bloqueado_por_red": bloqueado_alguno,
+        "modo_offline": offline_bloqueado,
         "ciudad": f"{ciudad}, {pais}",
-        "minutos_estimados": minutos_base,
-        "rango_estimado_minutos": [30, 45],
-        "condicion": "No disponible temporalmente",
+        "clima_extra_min": 0,
+        "nota_ambiental": NOTA_AMBIENTAL,
+        "condicion": "Modo offline" if offline_bloqueado else "No disponible temporalmente",
         "errores": errores,
         "mensaje": (
-            f"No fue posible consultar el clima en tiempo real en este momento. "
-            f"Se usa la estimación base de {minutos_base} minutos "
-            f"(30 a 45 minutos si hay lluvia o clima adverso)."
+            NOTA_AMBIENTAL
+            if offline_bloqueado
+            else (
+                "Sin datos de clima en tiempo real; se aplica el cálculo de cocina y traslado "
+                f"sin ajuste extra. {NOTA_AMBIENTAL}"
+            )
         ),
     }
+    return resultado
 
 
-def crear_herramienta_clima(settings: Settings) -> Any:
-    """Crea la herramienta para estimar tiempos de entrega según el clima actual."""
+def crear_herramienta_clima(
+    settings: Settings,
+    guardia_red: GuardiaRed | None = None,
+) -> Any:
+    """Crea la herramienta para obtener el ajuste climático de entrega."""
 
     @tool
     def consultar_clima_entrega(ciudad: str = "Uriangato") -> dict[str, Any]:
         """Consulta el clima actual en Uriangato mediante el servicio meteorológico remoto
-        y calcula el tiempo estimado de entrega (30 min despejado, 45 min con lluvia o clima adverso).
+        para obtener el ajuste climático U5 (+0, +10, +15 o +20 min) en modo en línea;
+        el tiempo total se calcula con estimar_tiempo_entrega.
         Args:
             ciudad: Ciudad de entrega (por defecto 'Uriangato').
         """
-        return consultar_clima_uriangato(settings, ciudad=ciudad or "Uriangato", pais="MX")
+        return consultar_clima_uriangato(
+            settings,
+            ciudad=ciudad or "Uriangato",
+            pais="MX",
+            guardia_red=guardia_red,
+        )
 
     return consultar_clima_entrega

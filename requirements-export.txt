@@ -1,0 +1,7 @@
+# Herramientas de exportación/cuantización OpenVINO y generación de SBOM (no necesarias en runtime)
+optimum-intel[openvino]==2.4.1
+nncf==3.5.0
+cyclonedx-bom==9.0.2
+torch==2.15.0
+transformers==5.15.1
+huggingface-hub==1.33.0

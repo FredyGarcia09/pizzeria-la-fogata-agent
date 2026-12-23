@@ -106,6 +106,7 @@ body {
   border-radius: 14px 14px 2px 14px;
   padding: 0.7rem 1rem;
   max-width: 78%;
+  white-space: pre-wrap;
 }
 
 .mensaje-asistente {
@@ -121,7 +122,14 @@ body {
   border-radius: 14px 14px 14px 2px;
   padding: 0.7rem 1rem;
   max-width: 82%;
-  white-space: pre-wrap;
+}
+
+.mensaje-asistente .burbuja > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.mensaje-asistente .burbuja li + li {
+  margin-top: 0.15rem;
 }
 
 .hilo-item {
