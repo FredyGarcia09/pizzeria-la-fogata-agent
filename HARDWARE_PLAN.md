@@ -13,8 +13,10 @@ Obtenido ejecutando `.\.venv\Scripts\python.exe scripts/perfil_equipo.py`:
 | Presupuesto seguro (75% RAM) | **17.77 GB** |
 | GPU detectada | `NVIDIA GeForce RTX 4050 Laptop GPU` |
 | NPU detectada | **No** |
-| Dispositivos visibles de OpenVINO | `CPU` (`AMD Ryzen 7 7435HS`), `GPU` (`NVIDIA GeForce RTX 4050 Laptop GPU (dGPU)`) |
-| Dispositivo configurado por política | `CPU` (`politica.yaml` → `ajustable.dispositivo_local: "CPU"`) |
+| Dispositivos visibles de OpenVINO (`2026.5.1`) | `CPU` (`AMD Ryzen 7 7435HS`), `('GPU', 'NVIDIA GeForce RTX 4050 Laptop GPU (dGPU)')` |
+| Dispositivo configurado por política | `CPU` (`politica.yaml` → `ajustable.dispositivo_local: "CPU"`, permanece fijado en `"CPU"`) |
+
+> **Nota sobre unidades:** los valores `23.69`, `2.13`, `4.62` y `17.77` provienen de base 1024 (`GiB`), aunque se etiqueten como `GB` en tablas y salidas de consola.
 
 ## 2. Fórmula de presupuesto de memoria
 
@@ -73,6 +75,28 @@ optimum-cli export openvino --model Qwen/Qwen3-4B-Instruct-2507 --task text-gene
 
 > Debido a que el modelo 4B INT4 logró *tool calling* exacto al primer intento y ~11.7–11.8 tok/s sostenidos en CPU con ~4.62 GB de RSS, se mantiene **`Qwen/Qwen3-4B-Instruct-2507 INT4`** como motor local principal; `Qwen/Qwen3-1.7B INT4` queda documentado y listo vía `--respaldo` sin requerir cambio.
 
+### Latencias reales medidas de extremo a extremo (`offline + local`, CPU)
+
+Pruebas manuales completas ejecutadas sobre la aplicación web con `qwen3-4b-int4-ov` en CPU:
+
+| Escenario | Herramientas ejecutadas | Latencia real medida |
+| --- | --- | --- |
+| Consulta sin herramientas (pasada 1) | 0 | **13.70 s** (`13696.86 ms`) |
+| Consulta sin herramientas (pasada 2) | 0 | **19.83 s** (`19830.27 ms`) |
+| Pedido completo (Pedido #1 Ana López, `$250.00 MXN`, `42 min`) | 3 (`consultar_menu`, `estimar_tiempo_entrega`, `registrar_pedido_pendiente`) | **53.21 s** (`53209.75 ms`; `53.06 s` en cronómetro) |
+
+> **Nota sobre el campo `tokens` en `datos/auditoria.jsonl`:** en eventos `TURNO_ATENDIDO`, `tokens` registra únicamente los tokens generados en la **última** llamada local de generación del turno (no la suma acumulada de todas las pasadas con herramientas), mientras que `latencia_ms` mide la duración total del turno de extremo a extremo.
+
+### ¿Qué se perdió al comprimir a INT4 y cómo se comprobó?
+
+No se ejecutó una comparación directa de salidas BF16 vs. INT4 por costo de RAM y tiempo en CPU. En su lugar, sí se midió la compresión real en disco (`7.49 → 2.13 GB`, `−71.6%`, `i4` `89.69%`) y se comprobó el comportamiento real en CPU sobre casos de atención y *tool calling* (incluido el caso fallido inicial `04a`, donde el recorte `[:110]` del catálogo de herramientas impedía leer los `codigo` oficiales, corregido en el prompt/herramienta sin reexportar los pesos).
+
+### Hipótesis verificable
+
+> *"Si elimino el recorte `[:110]` en `formatear_catalogo_herramientas` y añado guía de recuperación con códigos válidos en `pedidos.py` (sin cambiar los pesos INT4), `Qwen3-4B-Instruct-2507 INT4` dejará de pedir códigos internos y encadenará `consultar_menu` → `estimar_tiempo_entrega` → `registrar_pedido_pendiente`."*
+
+- **Resultado:** **Cumplida** (`docs/evidencias/04a_caso_fallido_codigo_local.png` vs. `docs/evidencias/04b_pedido_offline_local.png`).
+
 ## 5. Decisión de runtime: OpenVINO GenAI en proceso vs. OVMS
 
 | Criterio | **OpenVINO GenAI en proceso (elegido)** | OpenVINO Model Server (OVMS) |
@@ -96,4 +120,4 @@ En `offline`, la regla dura de `politica.yaml` impide usar Gemini (`HTTP 409 Con
 
 ## 7. Limitación principal de hardware
 
-- **Latencia de generación en CPU**: Aunque `11.7–11.8 tok/s` es usable para turnos cortos, el **TTFT de ~2.5 s a 7.3 s** (más la primera compilación/prefill en frío y posibles 2 pasadas por turno cuando se invoca una herramienta) resulta perceptiblemente más lento que una API en la nube o una GPU dedicada. En una laptop más modesta (sin AVX2/8 núcleos) convendrá usar `--respaldo` (`Qwen3-1.7B INT4`).
+- **Latencia de generación en CPU**: Aunque `11.7–11.8 tok/s` es usable para turnos cortos, en pruebas reales de extremo a extremo el sistema tardó **`13.70–19.83 s`** sin herramientas y **`53.21 s`** (`53.06 s` en cronómetro) para un pedido completo con 3 herramientas (más el **TTFT de ~2.5 s a 7.3 s** por pasada). Resulta perceptiblemente más lento que una API en la nube o una GPU dedicada; `politica.yaml` mantiene `dispositivo_local: "CPU"` aunque OpenVINO `2026.5.1` exponga `('GPU', 'NVIDIA GeForce RTX 4050 Laptop GPU (dGPU)')`. En una laptop más modesta (sin AVX2/8 núcleos) convendrá usar `--respaldo` (`Qwen3-1.7B INT4`).
